@@ -538,11 +538,10 @@ mod tests {
     struct Home(PathBuf);
     impl Home {
         fn new() -> Self {
-            let p = std::env::temp_dir().join(format!(
-                "kitcutbar-usage-{}-{}",
-                process::id(),
-                Local::now().timestamp_nanos_opt().unwrap()
-            ));
+            // Tests start together, so the clock alone can give two of them one folder.
+            static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("kitcutbar-usage-{}-{n}", process::id()));
             fs::create_dir(&p).unwrap();
             Self(p.canonicalize().unwrap())
         }

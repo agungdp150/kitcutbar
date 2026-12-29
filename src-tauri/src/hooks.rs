@@ -139,6 +139,7 @@ impl Broker {
         // Where Qwen would show its own prompt; none for scripts.
         let place = raw["agent_pid"].as_u64().filter(|_| qwen).and_then(|p| jump::place(p as u32));
         let looking = || place.as_ref().is_some_and(|p| p.in_front());
+        // Nothing to show or announce: the user is about to see Qwen's own prompt.
         if looking() {
             return Ok(());
         }
@@ -161,8 +162,8 @@ impl Broker {
         changed();
         // The hook sends nothing more, so a completed read means it exited or was killed.
         let mut rest = stream;
-        rest.set_read_timeout(Some(CHECK_EVERY))?;
-        while rest.read(&mut [0u8; 1]).is_err_and(|e| {
+        let watching = rest.set_read_timeout(Some(CHECK_EVERY)).is_ok();
+        while watching && rest.read(&mut [0u8; 1]).is_err_and(|e| {
             matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted)
         }) {
             let over = if qwen {

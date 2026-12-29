@@ -3,7 +3,7 @@ use crate::db::Db;
 use crate::hooks::{Broker, Gate, Request};
 use crate::rules::Rules;
 use crate::tray::{self, Dot};
-use crate::{jump, summary};
+use crate::{inbox, jump, summary};
 use crate::model::*;
 use crate::terminal::{self, AgentProc};
 use std::collections::{HashMap, HashSet};
@@ -23,18 +23,25 @@ pub struct Engine {
     prompts: HashMap<String, String>,
     done_at: HashMap<String, Instant>,
     bootstrapped: bool,
-    /// An agent finished since the panel was last opened.
-    pub news: bool,
+    closed: HashMap<String, u64>,
+    conflicts: inbox::Conflicts,
+    waiting_since: HashMap<String, u64>,
+    updates: std::sync::mpsc::Sender<Option<Vec<Session>>>,
     dot: Option<Dot>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
 
 pub fn load_settings(path: &PathBuf) -> Settings {
-    std::fs::read_to_string(path)
+    let mut settings: Settings = std::fs::read_to_string(path)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if settings.menubar == "percent" {
+        settings.menubar = "status".into();
+        save_settings(path, &settings);
+    }
+    settings
 }
 
 pub fn save_settings(path: &PathBuf, s: &Settings) {
@@ -43,23 +50,33 @@ pub fn save_settings(path: &PathBuf, s: &Settings) {
     }
 }
 
-pub fn start(app: AppHandle, data_dir: PathBuf, rules: Rules) -> (Shared, Broker) {
-    let settings = load_settings(&data_dir.join("settings.json"));
-    let shared: Shared = Arc::new(Mutex::new(Engine {
+fn new_engine(db: Db, settings: Settings, settings_path: PathBuf,
+    updates: std::sync::mpsc::Sender<Option<Vec<Session>>>) -> Engine {
+    Engine {
         sessions: vec![],
         settings,
-        db: Db::open(&data_dir),
-        settings_path: data_dir.join("settings.json"),
+        db,
+        settings_path,
         prev: HashMap::new(),
         notified: HashSet::new(),
         prompts: HashMap::new(),
         done_at: HashMap::new(),
         bootstrapped: false,
-        news: false,
+        closed: HashMap::new(),
+        conflicts: Default::default(),
+        waiting_since: HashMap::new(),
+        updates,
         dot: None,
-    }));
-    let broker = Broker::default();
+    }
+}
+
+pub fn start(app: AppHandle, data_dir: PathBuf, rules: Rules) -> (Shared, Broker) {
+    let settings = load_settings(&data_dir.join("settings.json"));
     let (wake, woken) = std::sync::mpsc::channel();
+    let shared = Arc::new(Mutex::new(new_engine(
+        Db::open(&data_dir), settings, data_dir.join("settings.json"), wake.clone(),
+    )));
+    let broker = Broker::default();
     let e3 = shared.clone();
     let gate = move |agent: &str, request: &serde_json::Value| {
         let s = e3.lock().unwrap().settings.clone();
@@ -74,30 +91,26 @@ pub fn start(app: AppHandle, data_dir: PathBuf, rules: Rules) -> (Shared, Broker
         Gate::Ask
     };
     if let Err(e) = broker.start(gate, move || {
-        let _ = wake.send(());
+        let _ = wake.send(None);
     }) {
         eprintln!("kitcutbar: approvals from the panel are unavailable: {e}");
     }
     let e2 = shared.clone();
     let b2 = broker.clone();
-    let mut refresh = false;
+    // A single publisher keeps tray and panel updates in order while scans block.
+    std::thread::spawn(move || {
+        for scan in woken {
+            publish(&app, &e2, &b2, scan);
+        }
+    });
+    let scanner = shared.clone();
     std::thread::spawn(move || loop {
-        let (poll, paused) = {
-            let eng = e2.lock().unwrap();
-            (eng.settings.poll.clamp(1, 10), eng.settings.paused)
-        };
-        if !paused || refresh {
-            tick(&app, &e2, &b2);
+        let settings = scanner.lock().unwrap().settings.clone();
+        if !settings.paused {
+            let candidates = scan(&settings);
+            let _ = scanner.lock().unwrap().updates.send(Some(candidates));
         }
-        let wait = Duration::from_secs(poll);
-        let started = Instant::now();
-        // Requests show up at once instead of on the next poll.
-        refresh = woken.recv_timeout(wait).is_ok();
-        while woken.try_recv().is_ok() {}
-        if !refresh {
-            // recv_timeout returns early if the listener never started
-            std::thread::sleep(wait.saturating_sub(started.elapsed()));
-        }
+        std::thread::sleep(Duration::from_secs(settings.poll.clamp(1, 10)));
     });
     (shared, broker)
 }
@@ -105,7 +118,7 @@ pub fn start(app: AppHandle, data_dir: PathBuf, rules: Rules) -> (Shared, Broker
 fn notify(app: &AppHandle, settings: &Settings, s: &Session, kind: &str) {
     let gate = match kind {
         "done" => settings.notify_done,
-        "error" => settings.notify_error,
+        "error" | "ended" => settings.notify_error,
         "waiting" => settings.notify_input,
         "stuck" => settings.notify_stuck,
         _ => false,
@@ -118,6 +131,10 @@ fn notify(app: &AppHandle, settings: &Settings, s: &Session, kind: &str) {
         "done" => (
             format!("{} finished 🎉", name),
             format!("{} · {} · {}", s.project, s.task, fmt_dur(s.elapsed)),
+        ),
+        "ended" => (
+            format!("{} closed before reporting a result", name),
+            format!("{} · {}", s.project, s.task),
         ),
         "error" => (
             format!("{} hit an error", name),
@@ -140,6 +157,10 @@ fn notify(app: &AppHandle, settings: &Settings, s: &Session, kind: &str) {
             ),
         ),
     };
+    send_notification(app, settings, title, body);
+}
+
+fn send_notification(app: &AppHandle, settings: &Settings, title: String, body: String) {
     let mut b = app.notification().builder().title(title).body(body);
     if settings.sound {
         b = b.sound("default");
@@ -147,8 +168,10 @@ fn notify(app: &AppHandle, settings: &Settings, s: &Session, kind: &str) {
     let _ = b.show();
 }
 
-/// Codex, Gemini and Qwen don't record whether they are still running, so ask the process
-/// list: a session whose agent is gone (or belongs to an older run there) is finished.
+/// How long an agent without a terminal may be silent before it counts as gone.
+const SCRIPT_SILENCE: u64 = 600;
+
+// Give scripts without a terminal time to write their next log entry.
 fn close_ended_sessions(candidates: &mut [Session], procs: &[AgentProc], now: u64) {
     let mut kept: HashMap<(String, String), usize> = HashMap::new();
     for i in newest_first(candidates) {
@@ -161,10 +184,17 @@ fn close_ended_sessions(candidates: &mut [Session], procs: &[AgentProc], now: u6
         let n = kept.entry((c.agent.clone(), c.path.clone())).or_default();
         let open = *n < running;
         *n += open as usize;
+        c.process_open = open;
+        c.process_near = running > 0;
         // Runs without a terminal (scripts, desktop apps) show while they write their log.
-        let active = c.status != "idle" && now.saturating_sub(c.mtime) <= 120;
+        // They record how they end, so a long silence is more likely a long step.
+        let active = c.status != "idle" && now.saturating_sub(c.mtime) <= SCRIPT_SILENCE;
         if !open && !active {
-            c.status = "done".into();
+            c.status = if c.status == "idle" { "done" } else { "ended" }.into();
+        } else if open && c.status == "working" && c.agent != "codex"
+            && now.saturating_sub(c.active_at) > 120
+        {
+            c.status = "unknown".into();
         }
     }
 }
@@ -207,24 +237,33 @@ fn detect_terminal_prompts(candidates: &mut [Session], procs: &[AgentProc]) {
 
 /// Put each hook request on its session, adding a card if the session has none yet.
 fn attach_approvals(candidates: &mut Vec<Session>, requests: Vec<Request>) {
+    // Drop cards backed only by a hook before rebuilding the pending list.
+    candidates.retain(|c| !c.hook_only);
+    for c in candidates.iter_mut() {
+        if !c.approvals.is_empty() {
+            // Keep an independent terminal prompt until the next screen read.
+            c.status = if c.pending_cmd.is_some() { "waiting" } else { "working" }.into();
+            c.approvals.clear();
+        }
+    }
     for r in requests {
         let id = format!("{}:{}", r.agent, r.session_id);
         let i = candidates.iter().position(|c| c.id == id).unwrap_or_else(|| {
-            candidates.insert(0, Session::new(&r.agent, &r.session_id, &r.cwd));
+            let mut card = Session::new(&r.agent, &r.session_id, &r.cwd);
+            card.hook_only = true;
+            candidates.insert(0, card);
             0
         });
-        candidates[i].status = "waiting".into();
-        candidates[i].approvals.push(r.approval);
+        let c = &mut candidates[i];
+        c.status = "waiting".into();
+        c.stuck = false;
+        c.approvals.push(r.approval);
     }
 }
 
-fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
-    // Slow work (files, ps, osascript) happens before taking the engine lock.
-    let (enabled, stuck_after) = {
-        let s = &shared.lock().unwrap().settings;
-        (s.agents.clone(), s.stuck_minutes.clamp(1, 120) * 60)
-    };
-    let mut candidates = adapters::scan_all(&enabled);
+fn scan(settings: &Settings) -> Vec<Session> {
+    let stuck_after = settings.stuck_minutes.clamp(1, 120) * 60;
+    let mut candidates = adapters::scan_all(&settings.agents);
     let now = adapters::now_epoch();
     let others = candidates.iter().any(|c| c.agent != "claude");
     let procs = if others { terminal::agent_procs() } else { vec![] };
@@ -233,16 +272,13 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
     for c in &mut candidates {
         c.quiet_for = now.saturating_sub(c.active_at);
         let pid = jump::agent_pid(c, &procs);
-        c.jump = pid.is_some();
-        // Claude and Codex record how a turn ended, so silence means a long step or a
-        // stuck agent. The others can only be judged by silence.
-        let reports = c.agent == "claude" || c.agent == "codex" && pid.is_some();
-        if !reports && c.status == "working" && c.quiet_for > 120 {
-            c.status = "done".into();
-        }
+        c.jump = pid.is_some() && c.status != "ended";
         c.stuck = c.status == "working" && c.quiet_for >= stuck_after;
     }
-    attach_approvals(&mut candidates, broker.list());
+    candidates
+}
+
+fn sort_sessions(candidates: &mut [Session]) {
     // Needs you, then busy, then idle; most recent first within each.
     candidates.sort_by_key(|c| {
         let rank = match c.status.as_str() {
@@ -253,33 +289,144 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
         };
         (rank, std::cmp::Reverse(c.mtime))
     });
+}
 
-    let mut to_notify: Vec<(Session, String)> = Vec::new();
-    let (payload, title, tip, settings, dot) = {
-    let mut eng = shared.lock().unwrap();
+type Notices = Vec<(Session, String)>;
 
+impl Engine {
+    pub fn inbox(&self) -> Vec<inbox::Item> {
+        inbox::list(&self.db.0, &self.sessions, adapters::now_epoch())
+    }
+
+    pub fn tray_ready(&mut self) {
+        // The first scan may have published before the tray existed.
+        self.dot = None;
+        self.refresh();
+    }
+
+    pub fn refresh(&self) {
+        let _ = self.updates.send(None);
+    }
+
+    pub fn longest_waiting(&self) -> Vec<Session> {
+        let mut waiting: Vec<_> = self.sessions.iter().filter(|s| s.status == "waiting").cloned().collect();
+        waiting.sort_by_key(|s| self.waiting_since.get(&s.id).copied().unwrap_or(s.mtime));
+        waiting
+    }
+}
+
+fn enabled(s: &Session, agents: &AgentsEnabled) -> bool {
+    match s.agent.as_str() {
+        "claude" => agents.claude,
+        "codex" => agents.codex,
+        "gemini" => agents.gemini,
+        "qwen" => agents.qwen,
+        _ => false,
+    }
+}
+
+fn reconcile_processes(eng: &mut Engine, candidates: &mut Vec<Session>, now: u64) {
+    eng.closed.retain(|id, mt| candidates.iter().any(|s| s.id == *id && s.mtime == *mt && !s.process_near));
+    for old in &eng.sessions {
+        if !enabled(old, &eng.settings.agents) {
+            continue;
+        }
+        if let Some(c) = candidates.iter_mut().find(|c| c.id == old.id) {
+            // An edit can scroll out of the log tail before its overlap window closes.
+            for (path, &at) in &old.edits {
+                if now.saturating_sub(at) < 3600 {
+                    let last = c.edits.entry(path.clone()).or_default();
+                    *last = at.max(*last);
+                }
+            }
+            // A vanished process isn't a script. Remember until the log changes. While another
+            // one runs there, the two may only have swapped places.
+            if old.process_open && !c.process_near {
+                eng.closed.insert(c.id.clone(), c.mtime);
+            }
+        } else if old.agent == "claude" && !old.hook_only && matches!(old.status.as_str(), "working" | "waiting" | "idle") {
+            // Claude drops the whole status file when its process exits.
+            let mut gone = old.clone();
+            let finished = old.status == "idle" || crate::adapters::claude::turn_ended(&old.id);
+            gone.status = if finished { "done" } else { "ended" }.into();
+            gone.jump = false;
+            gone.stuck = false;
+            gone.pid = None;
+            candidates.push(gone);
+        } else if eng.done_at.get(&old.id).is_some_and(|t| t.elapsed().as_secs() < 45)
+            && matches!(old.status.as_str(), "done" | "ended" | "error")
+        {
+            candidates.push(old.clone());
+        }
+    }
+    for c in candidates {
+        if eng.closed.contains_key(&c.id) && matches!(c.status.as_str(), "working" | "waiting") {
+            c.status = "ended".into();
+            c.jump = false;
+            c.stuck = false;
+        }
+    }
+}
+
+fn reconcile(eng: &mut Engine, scan: Option<Vec<Session>>, requests: Vec<Request>, now: u64) -> (Notices, Vec<String>) {
+    let mut notices = vec![];
+    let mut conflicts = vec![];
+    if let Some(mut candidates) = scan {
+        reconcile_processes(eng, &mut candidates, now);
+        attach_approvals(&mut candidates, requests);
+        conflicts = eng.conflicts.update(&eng.db.0, &candidates, now, !eng.bootstrapped);
+        record_scan(eng, candidates, now, &mut notices);
+    } else {
+        let pending: Vec<_> = eng.sessions.iter().filter(|c| !c.approvals.is_empty())
+            .map(|c| c.id.clone()).collect();
+        attach_approvals(&mut eng.sessions, requests);
+        for c in &eng.sessions {
+            if c.status == "working" && pending.contains(&c.id) {
+                inbox::resumed(&eng.db.0, &c.id);
+            }
+        }
+    }
+    sort_sessions(&mut eng.sessions);
+    eng.waiting_since.retain(|id, _| eng.sessions.iter().any(|s| s.id == *id && s.status == "waiting"));
+    for c in &eng.sessions {
+        if c.status == "waiting" {
+            let since = if c.approvals.is_empty() { c.mtime } else { now };
+            eng.waiting_since.entry(c.id.clone()).or_insert(since);
+        }
+        for a in &c.approvals {
+            if eng.notified.insert(format!("approval:{}", a.id)) {
+                // A slow status file may still say waiting after the hook exits.
+                eng.notified.insert(format!("{}:waiting", c.id));
+                let mut card = c.clone();
+                card.approvals = vec![a.clone()];
+                notices.push((card, "waiting".into()));
+            }
+        }
+    }
+    (notices, conflicts)
+}
+
+fn record_scan(eng: &mut Engine, mut candidates: Vec<Session>, now: u64, to_notify: &mut Notices) {
     let first_tick = !eng.bootstrapped;
     for c in &candidates {
         let prev = eng.prev.get(&c.id).cloned().unwrap_or_default();
-        if c.status == "working" {
-            // re-arm notifications for the next completion of this session
-            eng.notified.remove(&format!("{}:done", c.id));
-            eng.notified.remove(&format!("{}:error", c.id));
-            eng.notified.remove(&format!("{}:waiting", c.id));
-            eng.notified.remove(&format!("{}:idle", c.id));
+        if matches!(c.status.as_str(), "working" | "unknown" | "waiting") {
+            if c.status != "waiting" {
+                eng.notified.remove(&format!("{}:waiting", c.id));
+            }
+            if prev != c.status && c.status == "working" {
+                inbox::resumed(&eng.db.0, &c.id);
+            }
+            for kind in ["done", "error", "ended", "idle"] {
+                eng.notified.remove(&format!("{}:{kind}", c.id));
+            }
             eng.done_at.remove(&c.id);
         }
-        // One notification per request: a session can go from one approval to the next.
         let stuck = format!("{}:stuck", c.id);
         if !c.stuck {
             eng.notified.remove(&stuck);
         } else if eng.notified.insert(stuck) && !first_tick {
             to_notify.push((c.clone(), "stuck".into()));
-        }
-        for a in &c.approvals {
-            if eng.notified.insert(format!("approval:{}", a.id)) {
-                to_notify.push((c.clone(), "waiting".into()));
-            }
         }
         if let (true, Some(prompt)) = (c.approvals.is_empty(), &c.pending_cmd) {
             // Likewise when one on-screen prompt directly follows another.
@@ -297,7 +444,7 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
             continue;
         }
         let key = format!("{}:{}", c.id, c.status);
-        if (c.status == "done" || c.status == "error" || c.status == "idle")
+        if matches!(c.status.as_str(), "done" | "error" | "idle" | "ended")
             && !eng.notified.contains(&key)
         {
             eng.notified.insert(key.clone());
@@ -311,7 +458,9 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
                 files: c.files,
                 status: c.status.clone(),
                 when: chrono::Local::now().format("%b %-d, %H:%M").to_string(),
-                result: if c.status == "done" {
+                result: if c.status == "ended" {
+                    "Ended, result not confirmed".into()
+                } else if c.status == "done" {
                     "Finished".into()
                 } else if c.status == "idle" {
                     "Turn finished — idle".into()
@@ -324,10 +473,10 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
             eng.db.insert(&h);
             // first tick after launch: archive pre-existing runs silently, no notification burst
             // Closing an idle agent, or opening a new one, finishes nothing.
-            if eng.bootstrapped && (prev == "working" || prev == "waiting") {
+            if eng.bootstrapped && matches!(prev.as_str(), "working" | "waiting" | "unknown") {
                 summary::record(&eng.db.0, &h, now);
-                eng.news = true;
                 let kind = if c.status == "idle" { "done" } else { c.status.as_str() };
+                inbox::add(&eng.db.0, &c.id, c, kind, &h.result, now);
                 to_notify.push((c.clone(), kind.to_string()));
                 eng.done_at.insert(c.id.clone(), Instant::now());
             }
@@ -342,7 +491,7 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
     eng.bootstrapped = true;
 
     candidates.retain(|c| {
-        if c.status == "done" || c.status == "error" {
+        if matches!(c.status.as_str(), "done" | "error" | "ended") {
             if first_tick {
                 false
             } else {
@@ -361,9 +510,15 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
         .map(|c| (c.id.clone(), c.status.clone()))
         .collect();
     eng.sessions = candidates;
+}
 
+fn publish(app: &AppHandle, shared: &Shared, broker: &Broker, scan: Option<Vec<Session>>) {
+    let mut eng = shared.lock().unwrap();
+    // Read the broker at commit time, even for a scan started before this request.
+    let (to_notify, conflicts) = reconcile(&mut eng, scan, broker.list(), adapters::now_epoch());
     let waiting = eng.sessions.iter().filter(|s| s.status == "waiting").count();
     let payload = StatePayload {
+        inbox: eng.inbox(),
         sessions: eng.sessions.clone(),
         history_count: eng.db.count(),
         waiting,
@@ -382,26 +537,6 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
                 String::new()
             }
         }
-        "percent" => {
-            let pcts: Vec<u64> = payload
-                .sessions
-                .iter()
-                .filter(|s| s.status == "working" || s.status == "waiting")
-                .map(|s| {
-                    if s.todos.is_empty() {
-                        0
-                    } else {
-                        (s.todos.iter().filter(|t| t.done).count() as u64 * 100)
-                            / s.todos.len() as u64
-                    }
-                })
-                .collect();
-            if pcts.is_empty() {
-                String::new()
-            } else {
-                format!("{}%", pcts.iter().sum::<u64>() / pcts.len() as u64)
-            }
-        }
         _ => String::new(),
     };
     let tip = if waiting > 0 {
@@ -413,7 +548,7 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
         Dot::None
     } else if waiting > 0 {
         Dot::Waiting
-    } else if eng.news {
+    } else if !payload.inbox.is_empty() {
         Dot::Finished
     } else if live > 0 {
         Dot::Working
@@ -422,13 +557,18 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
     };
     // Redrawing the menu bar on every tick would be wasteful.
     let dot = (eng.dot.replace(dot) != Some(dot)).then_some(dot);
-    (payload, title, tip, eng.settings.clone(), dot)
-    }; // engine lock released before any main-thread dispatch (notify/emit/tray)
+    let settings = eng.settings.clone();
+    drop(eng);
 
+    let _ = app.emit("state://updated", &payload);
+    if settings.notify_conflict {
+        for detail in conflicts {
+            send_notification(app, &settings, "Same file edited".into(), detail);
+        }
+    }
     for (s, kind) in &to_notify {
         notify(app, &settings, s, kind);
     }
-    let _ = app.emit("state://updated", &payload);
 
     #[cfg(debug_assertions)]
     eprintln!(
@@ -453,6 +593,120 @@ fn tick(app: &AppHandle, shared: &Shared, broker: &Broker) {
 mod tests {
     use super::*;
 
+    fn engine() -> Engine {
+        let db = Db::init(rusqlite::Connection::open_in_memory().unwrap());
+        new_engine(db, Settings::default(), PathBuf::new(), std::sync::mpsc::channel().0)
+    }
+
+    fn feed(eng: &mut Engine, sessions: Vec<Session>) -> Notices {
+        reconcile(eng, Some(sessions), vec![], adapters::now_epoch()).0
+    }
+
+    #[test]
+    fn silence_is_not_a_result() {
+        let mut eng = engine();
+        let mut s = session("qwen", "a", "working", 100);
+        s.active_at = 100;
+        let proc = AgentProc { pid: 7, agent: "qwen".into(), tty: "tty1".into(), cwd: "/w".into() };
+        feed(&mut eng, vec![s.clone()]);
+        close_ended_sessions(std::slice::from_mut(&mut s), &[proc], 221);
+        assert_eq!(s.status, "unknown");
+        assert!(feed(&mut eng, vec![s.clone()]).is_empty());
+        assert!(eng.inbox().is_empty());
+        assert_eq!(eng.sessions.len(), 1);
+        assert_eq!(eng.db.count(), 0);
+        s.status = "working".into();
+        assert!(feed(&mut eng, vec![s.clone()]).is_empty());
+        s.status = "unknown".into();
+        feed(&mut eng, vec![s.clone()]);
+        s.status = "idle".into();
+        assert_eq!(feed(&mut eng, vec![s.clone()])[0].1, "done");
+        assert_eq!(eng.inbox()[0].kind, "done");
+        close_ended_sessions(std::slice::from_mut(&mut s), &[], 300);
+        assert_eq!(s.status, "done");
+        assert!(feed(&mut eng, vec![s]).is_empty());
+        assert_eq!(summary::day(&eng.db.0, None).unwrap().finished, 1);
+    }
+
+    #[test]
+    fn closed_process_stays_ended_and_is_counted_once() {
+        let mut eng = engine();
+        let mut s = session("codex", "one", "working", 20);
+        s.process_open = true;
+        feed(&mut eng, vec![s.clone()]);
+        s.process_open = false;
+        assert_eq!(feed(&mut eng, vec![s.clone()])[0].1, "ended");
+        assert!(feed(&mut eng, vec![s.clone()]).is_empty());
+        assert_eq!(eng.sessions[0].status, "ended");
+        assert_eq!(eng.db.latest(1)[0].status, "ended");
+        assert_eq!(eng.inbox()[0].detail, "Ended, result not confirmed");
+        let day = summary::day(&eng.db.0, None).unwrap();
+        assert_eq!((day.finished, day.failed, day.items.len()), (0, 0, 1));
+        assert_eq!(day.items[0].status, "ended");
+        s.mtime += 1;
+        feed(&mut eng, vec![s]);
+        assert!(eng.inbox().is_empty());
+    }
+
+    #[test]
+    fn two_runs_in_one_folder_do_not_end_each_other() {
+        let mut eng = engine();
+        let proc = [AgentProc { pid: 7, agent: "codex".into(), tty: "tty1".into(), cwd: "/w".into() }];
+        for (a, b) in [(100, 90), (100, 110), (120, 110)] {
+            let mut two = vec![session("codex", "a", "working", a), session("codex", "b", "working", b)];
+            close_ended_sessions(&mut two, &proc, 130);
+            assert!(feed(&mut eng, two).is_empty());
+        }
+        assert!(eng.sessions.iter().all(|s| s.status == "working") && eng.inbox().is_empty());
+    }
+
+    #[test]
+    fn dismissed_result_does_not_return_on_later_scans() {
+        let mut eng = engine();
+        let mut s = session("claude", "one", "working", 1);
+        feed(&mut eng, vec![s.clone()]);
+        s.status = "idle".into();
+        feed(&mut eng, vec![s.clone()]);
+        inbox::dismiss(&eng.db.0, eng.inbox()[0].id);
+        assert!(feed(&mut eng, vec![s]).is_empty());
+        assert!(feed(&mut eng, vec![]).is_empty());
+        assert!(eng.inbox().is_empty());
+        assert_eq!(eng.db.latest(1)[0].status, "done");
+    }
+
+    #[test]
+    fn longest_wait_survives_new_log_entries() {
+        let mut eng = engine();
+        let mut first = session("codex", "a", "waiting", 5);
+        let second = session("qwen", "b", "waiting", 10);
+        feed(&mut eng, vec![first.clone(), second.clone()]);
+        first.mtime = 20;
+        feed(&mut eng, vec![first, second]);
+        assert_eq!(eng.longest_waiting()[0].id, "codex:a");
+        assert!(eng.inbox().is_empty());
+    }
+
+    #[test]
+    fn request_arriving_mid_scan_survives_commit() {
+        let mut eng = engine();
+        let scan = vec![session("claude", "a", "working", 1)];
+        let r = Request {
+            agent: "claude".into(), session_id: "a".into(), cwd: "/w".into(),
+            approval: crate::hooks::Approval {
+                id: "one".into(), tool: "Read".into(), detail: "notes".into(),
+                truncated: false, rule: None,
+            },
+        };
+        assert_eq!(reconcile(&mut eng, None, vec![r.clone()], 10).0.len(), 1);
+        assert_eq!(eng.sessions[0].status, "waiting");
+        assert!(reconcile(&mut eng, Some(scan), vec![r], 11).0.is_empty());
+        assert_eq!(eng.sessions[0].approvals[0].id, "one");
+        reconcile(&mut eng, None, vec![], 12);
+        assert!(eng.sessions[0].approvals.is_empty());
+        assert_eq!(eng.sessions[0].status, "working");
+        assert!(eng.inbox().is_empty());
+    }
+
     fn session(agent: &str, id: &str, status: &str, mtime: u64) -> Session {
         Session { status: status.into(), mtime, ..Session::new(agent, id, "/w") }
     }
@@ -470,12 +724,12 @@ mod tests {
             session("qwen", "open", "idle", 900),
             session("qwen", "script", "working", 950),
             session("codex", "ended", "idle", 990),
-            session("codex", "silent", "working", 800),
+            session("codex", "silent", "working", 300),
             session("claude", "x", "idle", 1),
         ];
         c[2].path = "/elsewhere".into();
         close_ended_sessions(&mut c, &procs, 1000);
         let st: Vec<_> = c.iter().map(|c| c.status.as_str()).collect();
-        assert_eq!(st, ["done", "idle", "working", "done", "done", "idle"]);
+        assert_eq!(st, ["done", "idle", "working", "done", "ended", "idle"]);
     }
 }

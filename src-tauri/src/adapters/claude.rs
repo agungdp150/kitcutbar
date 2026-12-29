@@ -1,6 +1,6 @@
 use super::*;
 use crate::model::{LogLine, Session, Todo};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
@@ -156,6 +156,8 @@ fn handle_tool(
     block: &Value,
     todos: &mut Vec<Todo>,
     files: &mut BTreeSet<String>,
+    edits: &mut Edits,
+    cwd: &str,
     step: &mut String,
     log: &mut Vec<LogLine>,
     ts: &str,
@@ -184,6 +186,7 @@ fn handle_tool(
         "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => {
             if let Some(fp) = input.get("file_path").and_then(|f| f.as_str()) {
                 files.insert(fp.to_string());
+                record_edit(edits, cwd, fp, epoch(ts));
                 *step = format!("Editing {}", short_path(fp));
                 push_log(log, ts, &format!("✎ Edit {}", short_path(fp)), "edit");
             }
@@ -214,6 +217,50 @@ fn handle_tool(
     }
 }
 
+/// Qwen keeps Claude's envelope but Gemini's message parts. Rewrite them as Claude blocks;
+/// a reply that calls no tool is the end of the turn.
+fn from_parts(m: &Value) -> Option<Value> {
+    let parts = m.get("parts")?.as_array()?;
+    let blocks: Vec<Value> = parts
+        .iter()
+        .filter(|p| p["thought"].as_bool() != Some(true))
+        .filter_map(|p| {
+            if let Some(call) = p.get("functionCall") {
+                let name = match call["name"].as_str()? {
+                    "edit" => "Edit",
+                    "write_file" => "Write",
+                    "read_file" => "Read",
+                    "run_shell_command" => "Bash",
+                    "todo_write" => "TodoWrite",
+                    "task" | "agent" => "Agent",
+                    "web_fetch" | "web_search" => "WebFetch",
+                    other => other,
+                };
+                return Some(json!({ "type": "tool_use", "name": name, "input": call["args"] }));
+            }
+            p["text"].as_str().map(|t| json!({ "type": "text", "text": t }))
+        })
+        .collect();
+    let calls = blocks.iter().any(|b| b["type"] == "tool_use");
+    let says = blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| !t.trim().is_empty()));
+    let stop = if says && !calls { "end_turn" } else { "tool_use" };
+    Some(json!({ "content": blocks, "stop_reason": stop }))
+}
+
+/// Did the last turn of a session end normally? For one whose process is already gone.
+pub fn turn_ended(id: &str) -> bool {
+    let (Some(home), Some(sid)) = (dirs::home_dir(), id.strip_prefix("claude:")) else { return false };
+    let file = format!("{sid}.jsonl");
+    std::fs::read_dir(home.join(".claude/projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|d| d.path().join(&file))
+        .find(|p| p.is_file())
+        .and_then(|p| parse_transcript(&p, "claude"))
+        .is_some_and(|s| s.status == "idle")
+}
+
 /// Shared parser for Claude-style JSONL transcripts (Claude Code and Qwen Code).
 pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
     let lines = tail_lines(path, 512 * 1024);
@@ -224,6 +271,7 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
     let mut model = String::new();
     let mut task = String::new();
     let mut tokens: u64 = 0;
+    let mut edits = Edits::new();
     let mut files: BTreeSet<String> = BTreeSet::new();
     let mut todos: Vec<Todo> = vec![];
     let mut step = String::from("Thinking");
@@ -236,6 +284,15 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
             Ok(v) => v,
             Err(_) => continue,
         };
+        let mut v = v;
+        if let Some(m) = from_parts(&v["message"]) {
+            let old = &v["message"];
+            let mut m = m;
+            m["model"] = if v["model"].is_string() { v["model"].clone() } else { old["model"].clone() };
+            let used = &v["usageMetadata"];
+            m["usage"] = json!({ "input_tokens": used["promptTokenCount"], "output_tokens": used["candidatesTokenCount"] });
+            v["message"] = m;
+        }
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         let ts = v.get("timestamp").and_then(|t| t.as_str()).unwrap_or("");
         if !ts.is_empty() {
@@ -287,7 +344,9 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
                                     }
                                 }
                                 "tool_use" => {
-                                    handle_tool(block, &mut todos, &mut files, &mut step, &mut log, ts);
+                                    let dir = v["cwd"].as_str().unwrap_or(&cwd);
+                                    handle_tool(block, &mut todos, &mut files, &mut edits, dir,
+                                        &mut step, &mut log, ts);
                                 }
                                 _ => {}
                             }
@@ -295,6 +354,7 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
                     }
                 }
             }
+            "tool_result" => last_kind = "tool".into(),
             "last-prompt" | "mode" => {
                 // written when the TUI returns to the input prompt => idle
                 last_kind = "prompt".into();
@@ -339,6 +399,7 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
         step,
         elapsed,
         tokens,
+        edits,
         files: files.len() as u64,
         started: clock(&first_ts),
         log,
@@ -351,12 +412,33 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn file(status: &str) -> Value {
         json!({ "pid": 7, "procStart": "Tue Dec  1 05:42:05 2026", "sessionId": "abc", "cwd": "/w/app",
                 "status": status, "statusUpdatedAt": 90_000, "promptedAt": 30_000,
                 "name": "Fix login", "nameSource": "auto" })
+    }
+
+    #[test]
+    fn qwen_parts_show_edits_and_the_end_of_a_turn() {
+        let path = std::env::temp_dir().join(format!("kcb-qwen-{}.jsonl", std::process::id()));
+        let line = |ty: &str, parts: Value| {
+            json!({ "type": ty, "sessionId": "q", "cwd": "/w", "timestamp": "2026-01-01T00:00:00Z",
+                    "message": { "role": "x", "parts": parts } }).to_string() + "\n"
+        };
+        let mut log = line("user", json!([{ "text": "Fix the total" }]))
+            + &line("assistant", json!([{ "text": "hmm", "thought": true },
+                { "functionCall": { "name": "edit", "args": { "file_path": "/w/a.rs" } } }]))
+            + &line("tool_result", json!([{ "functionResponse": {} }]));
+        std::fs::write(&path, &log).unwrap();
+        let busy = parse_transcript(&path, "qwen").unwrap();
+        assert_eq!((busy.status.as_str(), busy.task.as_str(), busy.files), ("working", "Fix the total", 1));
+        assert!(busy.edits.contains_key(Path::new("/w/a.rs")));
+        log += &line("assistant", json!([{ "text": "hmm", "thought": true }, { "text": "Fixed." }]));
+        std::fs::write(&path, &log).unwrap();
+        let done = parse_transcript(&path, "qwen").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((done.status.as_str(), done.step.as_str()), ("idle", "Fixed."));
     }
 
     #[test]

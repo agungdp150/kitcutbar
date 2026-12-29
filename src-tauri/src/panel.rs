@@ -132,10 +132,19 @@ pub fn hide(app: &AppHandle) {
 
 /// Show the panel under the menu bar icon, or hide it if it is open.
 pub fn toggle(app: &AppHandle) {
+    display(app, true);
+}
+
+pub fn show(app: &AppHandle) {
+    display(app, false);
+}
+
+fn display(app: &AppHandle, toggle: bool) {
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(win) = ns_window(&app2) else { return };
         if win.isVisible() {
+            if !toggle && win.isOnActiveSpace() { return; }
             // "Visible" also covers a window on another Space.
             let here = win.isOnActiveSpace();
             win.orderOut(None);
@@ -143,7 +152,6 @@ pub fn toggle(app: &AppHandle) {
                 return;
             }
         }
-        app2.state::<crate::engine::Shared>().lock().unwrap().news = false;
         if let Some((tray, visible)) = tray_frame(&app2) {
             win.setFrame_display(place(tray, visible), true);
         }

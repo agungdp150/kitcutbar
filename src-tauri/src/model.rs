@@ -59,6 +59,15 @@ pub struct Session {
     pub stuck: bool,
     #[serde(default)]
     pub quiet_for: u64,
+    #[serde(skip)]
+    pub edits: std::collections::HashMap<std::path::PathBuf, u64>,
+    #[serde(skip)]
+    pub process_open: bool,
+    /// Some process of this agent runs in the folder, perhaps for another session.
+    #[serde(skip)]
+    pub process_near: bool,
+    #[serde(skip)]
+    pub hook_only: bool,
 }
 
 impl Session {
@@ -88,6 +97,10 @@ impl Session {
             jump: false,
             stuck: false,
             quiet_for: 0,
+            edits: Default::default(),
+            process_open: false,
+            process_near: false,
+            hook_only: false,
         }
     }
 }
@@ -141,6 +154,7 @@ pub struct Settings {
     pub notify_done: bool,
     pub notify_input: bool,
     pub notify_error: bool,
+    pub notify_conflict: bool,
     pub sound: bool,
     pub approvals: bool,
     /// Other apps' icons are grouped behind the ‹ button.
@@ -166,6 +180,7 @@ impl Default for Settings {
             notify_done: true,
             notify_input: true,
             notify_error: true,
+            notify_conflict: true,
             sound: false,
             approvals: true,
             menubar_group: false,
@@ -182,6 +197,7 @@ impl Default for Settings {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StatePayload {
+    pub inbox: Vec<crate::inbox::Item>,
     pub sessions: Vec<Session>,
     pub history_count: usize,
     pub waiting: usize,

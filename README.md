@@ -25,7 +25,9 @@ If you run several coding agents at once, you end up cycling through terminals t
 
 It also:
 
-- **shows status on the cat:** orange with a number when agents are waiting, blue when something finished, green while they work
+- **keeps a list to review:** finished, failed and unconfirmed runs stay until you open or dismiss them
+- **warns about shared files:** you hear about it when two agents edit the same file within 30 minutes
+- **shows status on the cat:** orange with a number when agents are waiting, blue when there is something to review, green while they work
 - **jumps to an agent's terminal tab** with one click
 - **notifies you** when an agent finishes, fails, needs input or looks stuck
 - **shows usage limits and reset times** where the agent records them
@@ -34,6 +36,7 @@ It also:
 | Shortcut | Action |
 |---|---|
 | <kbd>⌃</kbd><kbd>⌥</kbd><kbd>K</kbd> | Open or close the panel |
+| <kbd>⌃</kbd><kbd>⌥</kbd><kbd>J</kbd> | Go to the agent that has waited longest |
 | <kbd>⌘</kbd><kbd>↩</kbd> | Review the request on screen, then approve it |
 | <kbd>⌘</kbd><kbd>⌫</kbd> | Deny the request on screen |
 
@@ -83,6 +86,8 @@ APPLE_SIGNING_IDENTITY="Your Certificate Name" npx @tauri-apps/cli@2 build --bun
 - For agents inside an IDE, KitCutBar brings the IDE forward but can't choose the window.
 - Qwen waits for KitCutBar before showing its own prompt. It appears when you open that terminal, or after 100 seconds.
 - macOS has no API for moving menu bar icons, so KitCutBar drags them for you and the pointer moves for about a second. Quitting brings every icon back.
+- The shared-file warning sees edits made with an agent's own edit tools, not files changed by shell commands. Gemini isn't covered.
+- An agent that goes quiet without recording a result is shown as *Not sure*, never as finished.
 - Clock and Control Center can't be hidden.
 
 ## Privacy and safety
@@ -114,7 +119,7 @@ A Rust core reads these every few seconds and sends the result to a single-page 
 ui/index.html            the panel
 src-tauri/src/
   adapters/              one file per agent
-  engine.rs              status, notifications, history
+  engine.rs, inbox.rs    status, notifications, history, the list to review
   hooks.rs, terminal.rs  approvals
   rules.rs               what "Always allow" accepts
   menubar.rs, panel.rs   menu bar group and the floating panel
@@ -129,7 +134,7 @@ Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](C
 node dev/preview.mjs && open dev/preview.html
 ```
 
-**Next up:** an inbox of everything that needs you, a warning when two agents edit the same file, and helper agents grouped under the agent that started them.
+**Next up:** notifications you can click and answer, and helper agents grouped under the agent that started them.
 
 ## License
 

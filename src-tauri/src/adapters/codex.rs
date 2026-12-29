@@ -35,8 +35,37 @@ fn shell_command(args: &Value) -> String {
     }
 }
 
+fn patch_edits(p: &Value, cwd: &str, ts: &str, edits: &mut Edits) -> bool {
+    let name = p["name"].as_str().unwrap_or_default();
+    let input = p["input"].as_str().or_else(|| p["arguments"].as_str()).unwrap_or_default();
+    // Recent exec calls wrap one or more patches in JavaScript strings.
+    if name != "apply_patch" && !(name == "exec" && input.contains("tools.apply_patch(")) {
+        return false;
+    }
+    let args = serde_json::from_str::<Value>(input).unwrap_or_default();
+    let text = args["patch"].as_str().or_else(|| args["input"].as_str()).unwrap_or(input);
+    let text = text.replace("\\n", "\n");
+    let mut found = false;
+    for line in text.lines() {
+        for header in ["*** Update File:", "*** Add File:", "*** Delete File:", "*** Move to:"] {
+            if let Some(file) = line.strip_prefix(header) {
+                record_edit(edits, cwd, file.trim(), epoch(ts));
+                found = true;
+            }
+        }
+    }
+    found
+}
+
 fn parse_rollout(path: &Path) -> Option<Session> {
-    let lines = tail_lines(path, 512 * 1024);
+    use std::io::{BufRead, BufReader};
+    let mut lines = tail_lines(path, 512 * 1024);
+    // Large rollouts keep their session id and cwd only in the header.
+    if std::fs::metadata(path).ok()?.len() > 512 * 1024 {
+        let header = BufReader::new(std::fs::File::open(path).ok()?).lines().next()?.ok()?;
+        lines.insert(0, header);
+    }
+    let mut edits = Edits::new();
     let mut id = String::new();
     let mut cwd = String::new();
     let mut model = String::new();
@@ -67,7 +96,7 @@ fn parse_rollout(path: &Path) -> Option<Session> {
         }
         let empty = Value::Null;
         let p = v.get("payload").unwrap_or(&empty);
-        let pt = p.get("type").and_then(|t| t.as_str()).unwrap_or("");
+        let pt = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
         last_was_approval = false;
 
         match pt {
@@ -80,6 +109,9 @@ fn parse_rollout(path: &Path) -> Option<Session> {
                 }
             }
             "turn_context" => {
+                if let Some(dir) = p["cwd"].as_str() {
+                    cwd = dir.into();
+                }
                 if let Some(m) = p.get("model").and_then(|m| m.as_str()) {
                     model = m.to_string();
                 }
@@ -150,6 +182,11 @@ fn parse_rollout(path: &Path) -> Option<Session> {
             "response_item" => {
                 let rt = p.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 match rt {
+                    "custom_tool_call" | "function_call" if patch_edits(p, &cwd, ts, &mut edits) => {
+                        files += 1;
+                        step = "Patching files".into();
+                        push_log(&mut log, ts, "✎ Patching files", "edit");
+                    }
                     "function_call" => {
                         let name = p.get("name").and_then(|n| n.as_str()).unwrap_or("");
                         let args: Value = p
@@ -236,6 +273,7 @@ fn parse_rollout(path: &Path) -> Option<Session> {
         step,
         elapsed,
         tokens,
+        edits,
         files,
         started: clock(&first_ts),
         pending_cmd: if status == "waiting" { pending } else { None },
@@ -244,4 +282,35 @@ fn parse_rollout(path: &Path) -> Option<Session> {
         active_at: mt,
         ..Session::new("codex", "", "")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rollout_and_claude_match_relative_and_absolute_edits() {
+        let ts = "2026-01-01T00:00:00Z";
+        let path = std::env::temp_dir().join(format!("kcb-edits-{}.jsonl", std::process::id()));
+        let header = json!({"type":"session_meta","payload":{"id":"one","cwd":"/work"}});
+        let patch = "*** Begin Patch\n*** Update File: ./src/a\n*** Move to: src/b\n*** Add File: c\n*** Delete File: d\n*** End Patch";
+        let call = json!({"timestamp":ts,"type":"response_item","payload":{
+            "type":"custom_tool_call","name":"exec","input":format!("await tools.apply_patch(`{patch}`)")}});
+        std::fs::write(&path, format!("{header}\n{call}\n")).unwrap();
+        let codex = parse_rollout(&path).unwrap();
+        let edit = json!({"timestamp":ts,"type":"assistant","cwd":"/work","message":{"content":[
+            {"type":"tool_use","name":"Edit","input":{"file_path":"/work/src/a"}},
+            {"type":"tool_use","name":"Write","input":{"file_path":"src/b"}},
+            {"type":"tool_use","name":"MultiEdit","input":{"file_path":"c"}},
+            {"type":"tool_use","name":"NotebookEdit","input":{"file_path":"d"}}
+        ]}});
+        std::fs::write(&path, edit.to_string()).unwrap();
+        let claude = claude::parse_transcript(&path, "claude").unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(codex.edits.len(), 4);
+        assert_eq!(codex.edits, claude.edits);
+        assert_eq!(codex.edits[Path::new("/work/src/a")], epoch(ts));
+        assert!(serde_json::to_value(codex).unwrap().get("edits").is_none());
+    }
 }

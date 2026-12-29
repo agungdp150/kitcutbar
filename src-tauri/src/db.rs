@@ -8,6 +8,10 @@ impl Db {
     pub fn open(dir: &Path) -> Self {
         let _ = std::fs::create_dir_all(dir);
         let c = Connection::open(dir.join("history.db")).expect("open history db");
+        Self::init(c)
+    }
+
+    pub fn init(c: Connection) -> Self {
         let _ = c.execute_batch(
             "CREATE TABLE IF NOT EXISTS history(
                 id TEXT PRIMARY KEY, agent TEXT, project TEXT, task TEXT,
@@ -16,6 +20,7 @@ impl Db {
             )",
         );
         crate::summary::init(&c);
+        crate::inbox::init(&c);
         Db(c)
     }
 

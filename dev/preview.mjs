@@ -1,6 +1,6 @@
 // Builds dev/preview.html: the real panel with made-up data, for a normal browser.
 //   node dev/preview.mjs && open dev/preview.html
-// Add #settings, #usage, #approve, #menubar or #today to the address, plus -dark for dark mode.
+// Add #settings, #usage, #approve, #menubar, #today or #inbox to the address, plus -dark for dark mode.
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const now = Date.now() / 1000;
@@ -17,8 +17,13 @@ const usage = [
 const run = (agent, project, task, elapsed, time, status = 'done') => ({ agent, project, task, elapsed, time, status });
 const replies = {
   get_settings: { launch: true, menubar: 'status', poll: 2, paused: false, notify_done: true, notify_input: true, notify_error: true,
-    notify_stuck: true, stuck_minutes: 10, sound: false, approvals: true, shortcuts: true, rules: true,
+    notify_stuck: true, notify_conflict: true, stuck_minutes: 10, sound: false, approvals: true, shortcuts: true, rules: true,
     agents: { claude: true, codex: true, gemini: true, qwen: true } },
+  get_inbox: [
+    { id: 1, kind: 'conflict', session: 'codex:2', agent: 'codex', project: 'api', task: 'Add pagination to the orders endpoint',
+      detail: 'Claude Code and Codex CLI both edited src/app.ts', at: now - 90, jump: true },
+    { id: 2, kind: 'done', session: 'claude:4', agent: 'claude', project: 'web-shop', task: 'Add the discount field',
+      detail: '', at: now - 540, jump: false }],
   get_sessions: [
     session({ id: 'claude:1', agent: 'claude', model: 'opus', project: 'web-shop', task: 'Fix the cart total rounding', status: 'waiting', elapsed: 80,
       approvals: [{ id: '1', tool: 'Bash', detail: 'npm run test\n# Run the cart tests', truncated: false, rule: 'npm run test' }] }),
@@ -41,10 +46,15 @@ const stub = `<script>
 const R=${JSON.stringify(replies).replaceAll('<', '\\u003c')}, [view,dark]=location.hash.slice(1).split('-');
 localStorage.setItem('kitcutbar-usage-open',view==='usage'?'1':'0');
 localStorage.setItem('kitcutbar-theme',dark?'dark':'light');
-window.__TAURI__={core:{invoke:async c=>R[c]},event:{listen:async()=>{}}};
+window.__TAURI__={core:{invoke:async(c,a)=>{
+  if(c==='inbox_dismiss')return R.get_inbox=R.get_inbox.filter(x=>x.id!==a.id);
+  if(c==='inbox_clear')return R.get_inbox=[];
+  return R[c];
+}},event:{listen:async()=>{}}};
 addEventListener('hashchange',()=>location.reload());
 addEventListener('load',()=>setTimeout(()=>{
   const press=q=>document.querySelector(q)?.click();
+  if(view==='inbox')press('[data-tab="active"]');
   if(view==='settings')press('[data-action="settings"]');
   if(view==='approve')press('[data-action="approval"]');
   if(view==='menubar')press('[data-tab="menubar"]');

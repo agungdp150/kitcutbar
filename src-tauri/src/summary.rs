@@ -91,7 +91,7 @@ fn read_day(c: &Connection, date: String, range: [i64; 2]) -> rusqlite::Result<S
         let status: String = r.get(4)?;
         if status == "error" {
             out.failed += 1
-        } else {
+        } else if status != "ended" {
             out.finished += 1
         }
         out.seconds += elapsed;

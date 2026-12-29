@@ -6,6 +6,7 @@ mod ax;
 mod engine;
 mod hook_install;
 mod hooks;
+mod inbox;
 mod jump;
 mod menubar;
 mod model;
@@ -30,6 +31,7 @@ use tauri::{ActivationPolicy, Manager};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
+const JUMP_KEYS: &str = "ctrl+alt+KeyJ";
 const OPEN_KEYS: &str = "ctrl+alt+KeyK";
 
 #[tauri::command]
@@ -42,6 +44,27 @@ fn hide_panel(app: tauri::AppHandle) {
 #[tauri::command]
 fn get_sessions(state: tauri::State<Shared>) -> Vec<Session> {
     state.lock().unwrap().sessions.clone()
+}
+
+#[tauri::command]
+fn get_inbox(state: tauri::State<Shared>) -> Vec<inbox::Item> {
+    state.lock().unwrap().inbox()
+}
+
+#[tauri::command]
+fn inbox_dismiss(state: tauri::State<Shared>, id: i64) -> Vec<inbox::Item> {
+    let eng = state.lock().unwrap();
+    inbox::dismiss(&eng.db.0, id);
+    eng.refresh();
+    eng.inbox()
+}
+
+#[tauri::command]
+fn inbox_clear(state: tauri::State<Shared>) -> Vec<inbox::Item> {
+    let eng = state.lock().unwrap();
+    inbox::clear(&eng.db.0);
+    eng.refresh();
+    eng.inbox()
 }
 
 #[tauri::command]
@@ -67,11 +90,12 @@ fn set_setting(
         let s = &mut eng.settings;
         match key.as_str() {
             "launch" => s.launch = value.as_bool().unwrap_or(true),
-            "menubar" => s.menubar = value.as_str().unwrap_or("status").to_string(),
+            "menubar" => s.menubar = value.as_str().filter(|v| matches!(*v, "count" | "icon")).unwrap_or("status").into(),
             "poll" => s.poll = value.as_u64().unwrap_or(2).clamp(1, 10),
             "paused" => s.paused = value.as_bool().unwrap_or(false),
             "notifyDone" => s.notify_done = value.as_bool().unwrap_or(true),
             "notifyInput" => s.notify_input = value.as_bool().unwrap_or(true),
+            "notifyConflict" | "notify_conflict" => s.notify_conflict = value.as_bool().unwrap_or(true),
             "notifyError" => s.notify_error = value.as_bool().unwrap_or(true),
             "sound" => s.sound = value.as_bool().unwrap_or(false),
             "approvals" => s.approvals = value.as_bool().unwrap_or(true),
@@ -128,9 +152,16 @@ fn open_terminal(path: String) -> Result<(), String> {
 fn jump_to_agent(app: tauri::AppHandle, state: tauri::State<Shared>, id: String) -> Result<(), String> {
     let s = state.lock().unwrap().sessions.iter().find(|s| s.id == id).cloned();
     let s = s.ok_or("This agent is no longer running")?;
-    let pid = jump::agent_pid(&s, &terminal::agent_procs()).ok_or("Can't tell which window this agent is in")?;
+    focus_agent(&app, &state, &s, &terminal::agent_procs())
+}
+
+fn focus_agent(app: &tauri::AppHandle, state: &Shared, s: &Session, procs: &[terminal::AgentProc]) -> Result<(), String> {
+    let pid = jump::agent_pid(s, procs).ok_or("Can't tell which window this agent is in")?;
     jump::place(pid).ok_or("This agent has no window on this Mac")?.show()?;
-    panel::hide(&app);
+    panel::hide(app);
+    let eng = state.lock().unwrap();
+    inbox::jumped(&eng.db.0, &s.id);
+    eng.refresh();
     Ok(())
 }
 
@@ -138,6 +169,25 @@ fn set_shortcut(app: &tauri::AppHandle, on: bool) {
     let keys = app.global_shortcut();
     let _ = keys.unregister_all();
     if on {
+        if let Err(e) = keys.on_shortcut(JUMP_KEYS, |app, _, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            let app = app.clone();
+            std::thread::spawn(move || {
+                let state = app.state::<Shared>();
+                let waiting = state.lock().unwrap().longest_waiting();
+                if !waiting.is_empty() {
+                    let procs = terminal::agent_procs();
+                    if waiting.iter().any(|s| focus_agent(&app, &state, s, &procs).is_ok()) {
+                        return;
+                    }
+                }
+                panel::show(&app);
+            });
+        }) {
+            eprintln!("kitcutbar: the jump shortcut is taken: {e}");
+        }
         let open = |app: &tauri::AppHandle, _: &_, e: tauri_plugin_global_shortcut::ShortcutEvent| {
             if e.state() == ShortcutState::Pressed {
                 panel::toggle(app);
@@ -399,6 +449,7 @@ fn main() {
                 })
                 .build(app)?;
 
+            app.state::<Shared>().lock().unwrap().tray_ready();
             panel::setup(app.handle());
             set_shortcut(app.handle(), shortcuts);
             ax::reconnect_mouse();
@@ -411,6 +462,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_sessions,
             get_history,
+            get_inbox,
+            inbox_dismiss,
+            inbox_clear,
             get_settings,
             set_setting,
             open_terminal,

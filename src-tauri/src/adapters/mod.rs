@@ -129,3 +129,37 @@ pub fn scan_all(enabled: &AgentsEnabled) -> Vec<Session> {
     }
     v
 }
+
+pub type Edits = std::collections::HashMap<PathBuf, u64>;
+
+fn record_edit(edits: &mut Edits, cwd: &str, file: &str, at: u64) {
+    let path = Path::new(cwd).join(file);
+    if file.is_empty() || !path.is_absolute() || at == 0 {
+        return;
+    }
+    // Deleted files need to match too, so don't require canonicalize to succeed.
+    let mut absolute = PathBuf::new();
+    for part in path.components() {
+        if part == std::path::Component::ParentDir {
+            absolute.pop();
+        } else {
+            absolute.push(part);
+        }
+    }
+    let last = edits.entry(absolute).or_default();
+    *last = at.max(*last);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reads this Mac's own logs: `cargo test real_logs -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_logs() {
+        for s in scan_all(&AgentsEnabled::default()) {
+            println!("{} {} files={} edits={} tokens={}", s.agent, s.status, s.files, s.edits.len(), s.tokens);
+        }
+    }
+}

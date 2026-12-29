@@ -111,6 +111,8 @@
   .chip.error { background:var(--err-bg); color:var(--err); }
   .chip.stopped { background:var(--stop-bg); color:var(--stop); }
   .chip.idle { background:var(--track); color:var(--ink2); }
+  .chip.unknown { background:var(--stop-bg); color:var(--stop); }
+  .chip.ended { background:var(--track); color:var(--ink2); }
 
   .card-task { font-size:12px; color:var(--ink); margin:8px 0 7px; line-height:1.35;
     display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
@@ -249,6 +251,21 @@
   .usage-sub { font-size:10.5px; color:var(--ink2); margin-top:4px; }
   .usage-note { font-size:10.5px; color:var(--ink3); margin-top:3px; line-height:1.5; }
 
+  .inbox { background:var(--card); border:1px solid var(--card-border); border-radius:12px; margin-bottom:9px; padding:7px 10px 4px; }
+  .inb-head { display:flex; align-items:center; gap:7px; padding-bottom:4px; }
+  .inb-count { font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:99px;
+    background:var(--warn-bg); color:var(--warn); font-variant-numeric:tabular-nums; }
+  .inb-row { display:flex; align-items:center; gap:8px; padding:6px 0; border-top:1px solid var(--hairline); }
+  .inb-row .btn { flex:none; }
+  .inb-main { flex:1; min-width:0; }
+  .inb-task { font-size:12px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .inb-task.wrap { white-space:normal; line-height:1.35; }
+  .inb-sub { font-size:10.5px; color:var(--ink2); margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .inb-x { width:22px; height:22px; font-size:12px; flex:none; }
+  .inb-more { display:block; width:100%; text-align:center; font-size:11px; font-weight:600; color:var(--accent-text);
+    padding:5px 0 4px; border-top:1px solid var(--hairline); border-radius:0 0 8px 8px; }
+  .inb-more:hover { background:var(--track); }
+
   .today-head { font-size:13px; font-weight:800; letter-spacing:-.01em; margin:2px 0 8px; line-height:1.4; }
   .today-agent { display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--ink2); font-weight:600; padding:3px 2px; font-variant-numeric:tabular-nums; }
   .today-item { display:flex; align-items:center; gap:8px; padding:7px 2px; border-bottom:1px solid var(--hairline); }
@@ -350,9 +367,10 @@ const listen = T ? T.event.listen : null;
 const state = {
   route:{view:'active'}, sessions:[], history:[], historyCount:0,
   settings:{ launch:true, menubar:'count', poll:2, paused:false,
-    notify_done:true, notify_input:true, notify_error:true, notify_stuck:true, stuck_minutes:10,
+    notify_done:true, notify_input:true, notify_error:true, notify_stuck:true, notify_conflict:true, stuck_minutes:10,
     sound:false, approvals:true, shortcuts:true, rules:true,
     agents:{claude:true,codex:true,gemini:true,qwen:true} },
+  inbox:[], inboxOpen:false,
   renderedLog:{},
   hook:{installed:false, files:[]},
   qwenHook:{installed:false, files:[]},
@@ -365,9 +383,9 @@ let lastSig = '';
 let prevStatuses = {};
 // stuck is bucketed to whole minutes so quiet_for ticking every second doesn't re-render
 const sigOf = ss => ss.map(s=>
-  s.id+':'+s.status+':'+s.task+':'+(s.todos||[]).length+':'+(s.approvals||[]).map(a=>a.id+(a.rule?'r':'')).join(',')+':'+(s.pending_cmd||'')+':'+(s.terminal?1:0)+':'+(s.jump?1:0)+':'+(s.stuck?'k'+Math.floor((s.quiet_for||0)/60):'')).join('|');
+  s.id+':'+s.status+':'+s.task+':'+(s.todos||[]).length+':'+(s.approvals||[]).map(a=>a.id+(a.rule?'r':'')).join(',')+':'+(s.pending_cmd||'')+':'+(s.terminal?1:0)+':'+(s.jump?1:0)+':'+(s.stuck?'k'+Math.floor((s.quiet_for||0)/60):'')+':'+(s.status==='unknown'?'q'+Math.floor((s.quiet_for||0)/60):'')).join('|');
 
-const STATUS_LABEL = { working:'Working', waiting:'Needs input', done:'Done', error:'Error', stopped:'Stopped', idle:'Idle' };
+const STATUS_LABEL = { working:'Working', waiting:'Needs input', done:'Done', error:'Error', stopped:'Stopped', idle:'Idle', unknown:'Not sure', ended:'Ended' };
 // Start looping animations where the clock says they should be, so re-rendering a card
 // doesn't make them jump back to the beginning. All loops last 1.8s.
 function inPhase(){ return 'animation-delay:-'+(Date.now()%1800)+'ms'; }
@@ -405,6 +423,7 @@ function approvalParts(s, sm, kbd){
 // and show no bar at all when it is idle or waiting.
 function barHTML(s){
   const p = progressOf(s), color = (AGENTS[s.agent]||AGENTS.claude).bar;
+  if(s.status==='unknown') return '';
   if(p.det && s.status==='working') return '<div class="bar"><div class="bar-fill indet" style="background:'+color+';'+inPhase()+'"></div></div>';
   if(p.det && s.status!=='done') return '';
   return '<div class="bar"><div class="bar-fill" style="width:'+(s.status==='done'?100:p.pct)+'%;background:'+color+'"></div></div>';
@@ -415,12 +434,17 @@ function metaHTML(s){
   return (p.det?'':(s.status==='done'?'100%':p.label)+' · ')+time;
 }
 
+function stepTextOf(s){
+  if(s.status==='working') return esc(s.step||'Thinking');
+  if(s.status==='waiting') return (s.approvals||[]).length||s.pending_cmd ? 'Waiting for your approval' : 'Waiting for your answer in the terminal';
+  if(s.status==='idle') return 'Idle — waiting for your next prompt';
+  if(s.status==='done') return 'Finished in '+fmtDur(s.elapsed)+' — nice.';
+  if(s.status==='unknown') return 'Open, but quiet for '+Math.floor((s.quiet_for||0)/60)+'m. Check its terminal.';
+  if(s.status==='ended') return 'Closed before reporting a result';
+  return 'Stopped with errors';
+}
 function cardHTML(s){
-  const stepTxt = s.status==='working' ? esc(s.step||'Thinking')
-    : s.status==='waiting' ? ((s.approvals||[]).length||s.pending_cmd ? 'Waiting for your approval' : 'Waiting for your answer in the terminal')
-    : s.status==='idle' ? 'Idle — waiting for your next prompt'
-    : s.status==='done' ? 'Finished in '+fmtDur(s.elapsed)+' — nice.'
-    : 'Stopped with errors';
+  const stepTxt = stepTextOf(s);
   const kbd = state.settings.shortcuts && s.id===(state.sessions.find(x=>(x.approvals||[]).length)||{}).id;
   const termBtn = s.jump
     ? '<button class="btn ghost sm" data-action="jump" data-id="'+esc(s.id)+'">Go to terminal</button>'
@@ -493,13 +517,54 @@ function toggleUsage(){
   renderPanel(true);
 }
 
+const INBOX_KIND = { done:'Finished', error:'Failed', ended:'Ended, not confirmed', conflict:'Same file' };
+const inboxSig = list => (list||[]).map(i=>i.id+':'+i.kind+':'+(i.jump?1:0)).join('|');
+let lastInboxSig = '';
+function setInbox(list){ state.inbox = Array.isArray(list)?list:[]; lastInboxSig = inboxSig(state.inbox); }
+function agoText(at){
+  const sec = Math.max(0, Math.floor(Date.now()/1000-(at||0)));
+  if(sec<60) return 'just now';
+  const m = Math.floor(sec/60); if(m<60) return m+'m ago';
+  const h = Math.floor(m/60); if(h<24) return h+'h ago';
+  return Math.floor(h/24)+'d ago';
+}
+function inboxRow(it){
+  const conflict = it.kind==='conflict';
+  return '<div class="inb-row">'+tile(it.agent,true)+
+    '<div class="inb-main"><div class="inb-task'+(conflict?' wrap':'')+'">'+esc(conflict?it.detail:it.task)+'</div>'+
+    '<div class="inb-sub">'+esc(it.project)+' · '+esc(INBOX_KIND[it.kind]||it.kind)+' · '+agoText(it.at)+'</div></div>'+
+    (it.jump?'<button class="btn ghost sm" data-action="jump" data-id="'+esc(it.session)+'">Go to terminal</button>':'')+
+    '<button class="iconbtn inb-x" data-action="inbox-dismiss" data-id="'+esc(it.id)+'" aria-label="Dismiss">×</button></div>';
+}
+function inboxView(){
+  const items = state.inbox;
+  if(!items.length) return '';
+  const shown = state.inboxOpen ? items : items.slice(0,4);
+  return '<div class="inbox"><div class="inb-head"><span class="usage-title">To review</span><span class="inb-count">'+items.length+'</span>'+
+    '<span style="flex:1"></span><button class="btn quiet sm" data-action="inbox-clear">Clear all</button></div>'+
+    shown.map(inboxRow).join('')+
+    (items.length>4?'<button class="inb-more" data-action="inbox-toggle">'+(state.inboxOpen?'Show less':'Show all ('+items.length+')')+'</button>':'')+
+    '</div>';
+}
+// Optimistic: the row goes away on press; a failed command puts the old list back.
+async function inboxCall(cmd, args, next){
+  const prev = state.inbox;
+  setInbox(next); renderPanel(true);
+  try{ setInbox(await invoke(cmd, args)); }
+  catch(err){ setInbox(prev); toast(String(err)); }
+  renderPanel(true);
+}
+
 function activeView(){
   if(!state.sessions.length){
-    return usageView()+'<div class="empty">'+
+    return usageView()+inboxView()+'<div class="empty">'+
       '<svg viewBox="0 0 96 96" fill="none"><circle cx="48" cy="56" r="30" fill="var(--info-bg)"/><path d="M30 46 L33 28 L46 38 Z" fill="var(--accent-deep)"/><path d="M66 46 L63 28 L50 38 Z" fill="var(--accent-deep)"/><path d="M34.5 42 L36 33 L42 38.5 Z" fill="#ffc9da"/><path d="M61.5 42 L60 33 L54 38.5 Z" fill="#ffc9da"/><circle cx="48" cy="54" r="20" fill="var(--accent-deep)"/><path d="M38 54q3 3.4 6 0M52 54q3 3.4 6 0" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><path d="M46.4 60h3.2l-1.6 2.2Z" fill="#ffc9da"/><circle cx="35" cy="60" r="2.6" fill="#ffc9da" opacity=".7"/><circle cx="61" cy="60" r="2.6" fill="#ffc9da" opacity=".7"/><text x="72" y="26" font-size="13" fill="var(--ink2)">z</text><text x="81" y="16" font-size="9" fill="var(--ink3)">z</text></svg>'+
       '<b>All agents are napping 😴</b><p>Start Claude Code, Codex, Gemini CLI or Qwen Code<br>in any project — they\'ll appear here automatically.</p></div>';
   }
-  return usageView()+state.sessions.map(cardHTML).join('');
+  // Waiting approvals must stay on screen: the inbox yields its top spot to them.
+  const waiting = state.sessions.filter(s=>s.status==='waiting');
+  const rest = state.sessions.filter(s=>s.status!=='waiting');
+  return usageView()+waiting.map(cardHTML).join('')+inboxView()+rest.map(cardHTML).join('');
 }
 
 function todayView(){
@@ -513,7 +578,7 @@ function todayView(){
   const items = (d.items||[]).map(it=>
     '<div class="today-item">'+tile(it.agent,true)+
     '<div class="t-main"><div class="h-task">'+esc(it.task)+'</div><div class="h-proj">'+esc(it.project)+' · '+esc(it.time)+'</div></div>'+
-    '<span class="h-dur">'+fmtDur(it.elapsed)+'</span>'+chip(it.status==='error'?'error':'done')+'</div>').join('');
+    '<span class="h-dur">'+fmtDur(it.elapsed)+'</span>'+chip(it.status==='error'||it.status==='ended'||it.status==='unknown'?it.status:'done')+'</div>').join('');
   return head+(agents?'<div class="sect-label">By agent</div>'+agents:'')+(items?'<div class="sect-label">Runs</div>'+items:'');
 }
 async function loadDaily(){
@@ -548,8 +613,9 @@ function settingsView(){
   const agentRows = Object.keys(AGENTS).map(k=>
     '<div class="set-row"><label class="check"><input type="checkbox" data-agent="'+k+'" '+(s.agents[k]?'checked':'')+'><span class="box">'+(s.agents[k]?'✓':'')+'</span>'+
       tile(k,true)+'<span class="lbl"><b>'+AGENTS[k].name+'</b><small>'+paths[k]+'</small></span></label></div>').join('');
-  const seg = ['icon','count','percent','status'].map(m=>
-    '<button data-action="menubar-mode" data-mode="'+m+'" class="'+(s.menubar===m?'on':'')+'">'+({icon:'Icon',count:'Count',percent:'%',status:'Agent status'})[m]+'</button>').join('');
+  const mbMode = s.menubar==='percent'?'status':s.menubar;
+  const seg = ['icon','count','status'].map(m=>
+    '<button data-action="menubar-mode" data-mode="'+m+'" class="'+(mbMode===m?'on':'')+'">'+({icon:'Icon',count:'Count',status:'Agent status'})[m]+'</button>').join('');
   const ruleRows = (state.rules||[]).map(r=>
     '<div class="set-row"><div class="lbl"><b style="word-break:break-all">'+esc(r.command)+'</b><small>'+esc(r.path)+' · used '+esc(r.uses)+'×</small></div>'+
     '<button class="btn ghost sm" data-action="rule-remove" data-id="'+esc(r.id)+'">Remove</button></div>').join('');
@@ -560,7 +626,7 @@ function settingsView(){
       '<div class="set-row"><div class="lbl"><b>Check for activity</b></div>'+
       '<select class="poll" data-key="poll" aria-label="Check interval">'+
       [1,2,5].map(v=>'<option value="'+v+'" '+(s.poll===v?'selected':'')+'>every '+v+'s</option>').join('')+'</select></div>'+
-      switchRow('shortcuts','shortcuts','Keyboard shortcuts','⌃⌥K opens KitCutBar. In the panel: ⌘↩ approve, ⌘⌫ deny.')+
+      switchRow('shortcuts','shortcuts','Keyboard shortcuts','⌃⌥K opens KitCutBar. ⌃⌥J goes to the agent waiting longest. In the panel: ⌘↩ approve, ⌘⌫ deny.')+
     '</div>'+
     '<div class="sect-label">Notifications</div><div class="set-group">'+
       switchRow('notifyDone','notify_done','When an agent finishes','')+
@@ -570,6 +636,7 @@ function settingsView(){
       '<div class="set-row"><div class="lbl"><b>Stuck after</b></div>'+
       '<select class="poll" data-key="stuckMinutes" aria-label="Stuck threshold">'+
       [5,10,15,30].map(v=>'<option value="'+v+'" '+(s.stuck_minutes===v?'selected':'')+'>'+v+'m</option>').join('')+'</select></div>'+
+      switchRow('notifyConflict','notify_conflict','Two agents edit the same file','')+
       switchRow('sound','sound','Play a sound','system sound')+
     '</div>'+
     '<div class="sect-label">Approvals</div><div class="set-group">'+
@@ -701,6 +768,7 @@ function detailView(s){
     '<div class="stat"><b data-files>'+(s.files||0)+'</b><span>Files</span></div></div>'+
     '<div class="progress-row" style="margin-bottom:2px">'+barHTML(s)+
     '<span class="progress-meta" data-meta>'+metaHTML(s)+'</span></div>'+
+    (s.status==='unknown'||s.status==='ended' ? '<div class="card-step"><span class="caret">▸</span><span data-step>'+stepTextOf(s)+'</span></div>' : '')+
     todos+
     '<div class="sect-label">Live activity</div><div class="log" data-log>'+log+'</div>'+
     (showApproval?ap.box:'')+
@@ -1039,6 +1107,10 @@ $('#panel').addEventListener('click',async e=>{
       if(el.dataset.intent==='deny') answerHook(el.dataset.req, false);
       else openHookApprovalModal(id, el.dataset.req);
     } else openApprovalModal(id); }
+  else if(a==='inbox-dismiss'){ e.stopPropagation();
+    inboxCall('inbox_dismiss', {id:Number(id)}, state.inbox.filter(x=>x.id!==Number(id))); }
+  else if(a==='inbox-clear'){ e.stopPropagation(); inboxCall('inbox_clear', {}, []); }
+  else if(a==='inbox-toggle'){ state.inboxOpen=!state.inboxOpen; renderPanel(true); }
   else if(a==='mb-allow'){ mbCall('menubar_allow'); }
   else if(a==='mb-recheck'){ mbCall('menubar_state'); }
   else if(a==='mb-enable'){ mbCall('menubar_enable', {enabled: el.dataset.on==='1'}); }
@@ -1195,6 +1267,7 @@ async function boot(){
     state.hook = await invoke('hook_status');
     state.qwenHook = await invoke('qwen_hook_status');
     state.rules = await invoke('get_rules');
+    setInbox(await invoke('get_inbox'));
   }catch(e){ toast('Backend not ready: '+e); }
   try{ state.usage.open = localStorage.getItem('kitcutbar-usage-open')==='1'; }catch(e){}
   lastSig = sigOf(state.sessions);
@@ -1206,12 +1279,14 @@ async function boot(){
   await listen('state://updated', async e=>{
     const p = e.payload;
     state.sessions = p.sessions;
+    const isig = Array.isArray(p.inbox) ? inboxSig(p.inbox) : lastInboxSig;
+    if(Array.isArray(p.inbox)) state.inbox = p.inbox;
     if(modalAlive && !modalAlive()){ closeModal(); toast('Already answered in the terminal'); }
     const sig = sigOf(p.sessions);
     const newlyDone = p.sessions.filter(s=>s.status==='done' && prevStatuses[s.id] && prevStatuses[s.id]!=='done');
     prevStatuses = Object.fromEntries(p.sessions.map(s=>[s.id,s.status]));
-    if(sig !== lastSig){
-      lastSig = sig;
+    if(sig !== lastSig || isig !== lastInboxSig){
+      lastSig = sig; lastInboxSig = isig;
       renderPanel(true);
       newlyDone.forEach(s=>{ const el=$('#panel').querySelector('[data-card="'+s.id+'"]'); if(el) confetti(el); });
     } else {
