@@ -1,0 +1,1228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KitCutBar</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { height:100%; }
+  body {
+    font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    overflow:hidden; color:var(--ink); -webkit-font-smoothing:antialiased; background:transparent;
+    user-select:none; -webkit-user-select:none;
+  }
+  button { font:inherit; color:inherit; background:none; border:none; cursor:pointer; }
+  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; border-radius:6px; }
+
+  body {
+    --ink:#2b2140; --ink2:#5a5170; --ink3:#6f6889;
+    --glass:#fff8f0; --glass-strong:#fffdf8;
+    --card:#FFFFFF; --card-border:rgba(43,33,64,.12);
+    --track:rgba(43,33,64,.09); --hairline:rgba(43,33,64,.09);
+    --accent:#ff5c8a; --accent-deep:#e8447a; --accent-text:#d6336c; --accent2:#845cff;
+    --grad-fun-strong:linear-gradient(135deg,#c2410c,#d6336c 52%,#6d3ff0);
+    --ok:#15803D; --ok-bg:rgba(22,163,74,.13);
+    --warn:#B45309; --warn-bg:rgba(217,119,6,.15);
+    --info:#2563EB; --info-bg:rgba(37,99,235,.11);
+    --err:#B91C1C; --err-bg:rgba(220,38,38,.11);
+    --stop:#5B6472; --stop-bg:rgba(107,114,128,.15);
+    --log-bg:rgba(43,33,64,.05);
+    --shadow:0 10px 30px rgba(43,33,64,.18);
+  }
+  body[data-theme="dark"] {
+    --ink:#F6F1FA; --ink2:#C3B8DC; --ink3:#8E84AC;
+    --glass:#241b36; --glass-strong:#2d2242;
+    --card:rgba(255,255,255,.055); --card-border:rgba(255,255,255,.1);
+    --track:rgba(255,255,255,.12); --hairline:rgba(255,255,255,.08);
+    --accent:#ff7ba1; --accent-deep:#ff5c8a; --accent-text:#ff9db8; --accent2:#a78bfa;
+    --grad-fun-strong:linear-gradient(135deg,#c2410c,#d6336c 52%,#6d3ff0);
+    --ok:#34D399; --ok-bg:rgba(52,211,153,.16);
+    --warn:#FBBF24; --warn-bg:rgba(251,191,36,.16);
+    --info:#60A5FA; --info-bg:rgba(96,165,250,.16);
+    --err:#F87171; --err-bg:rgba(248,113,113,.16);
+    --stop:#9CA3AF; --stop-bg:rgba(156,163,175,.18);
+    --log-bg:rgba(0,0,0,.32);
+    --shadow:0 10px 30px rgba(0,0,0,.4);
+  }
+
+  #panel {
+    position:absolute; inset:0; display:flex; flex-direction:column;
+    background:var(--glass); border:1px solid var(--card-border); border-radius:14px; overflow:hidden;
+  }
+  .p-head { display:flex; align-items:center; gap:8px; padding:12px 14px 8px; }
+  .p-head .glyph { width:22px; height:22px; }
+  .p-title { font-size:14px; font-weight:800; letter-spacing:-.01em; flex:1; }
+  .p-title small { font-weight:500; color:var(--ink3); font-size:11px; margin-left:6px; }
+  .iconbtn {
+    width:28px; height:28px; border-radius:8px; display:flex; align-items:center; justify-content:center;
+    color:var(--ink2); transition:background .15s,color .15s; font-size:13px;
+  }
+  .iconbtn:hover { background:var(--track); color:var(--ink); }
+  .iconbtn.active { color:var(--accent-text); background:var(--info-bg); }
+
+  .p-tabs { display:flex; gap:4px; padding:0 12px 10px; }
+  .tab {
+    flex:1; display:flex; align-items:center; justify-content:center; gap:6px;
+    padding:6px 6px; border-radius:9px; font-size:12.5px; font-weight:600; color:var(--ink2);
+    transition:background .15s,color .15s;
+  }
+  .tab:hover { background:var(--track); }
+  .tab.on { background:var(--card); color:var(--ink); box-shadow:0 1px 4px rgba(43,33,64,.12); border:1px solid var(--card-border); }
+  .tab .count { font-size:10.5px; font-weight:700; padding:1px 6px; border-radius:99px;
+    background:var(--track); color:var(--ink2); font-variant-numeric:tabular-nums; }
+  .tab.on .count { background:var(--grad-fun-strong); color:#fff; }
+  .tab .count.alert { background:var(--warn-bg); color:var(--warn); }
+
+  /* 8px scrollbar gutter + 4px padding = the 12px left padding, so cards stay centered.
+     min-height:0 lets the list scroll inside the panel; the mask fades cards at the bottom edge. */
+  .p-body { overflow-y:auto; scrollbar-gutter:stable; padding:2px 4px 16px 12px; flex:1; min-height:0; overscroll-behavior:contain;
+    -webkit-mask-image:linear-gradient(#000 calc(100% - 18px),transparent); mask-image:linear-gradient(#000 calc(100% - 18px),transparent); }
+  .p-body::-webkit-scrollbar { width:8px; }
+  .p-body::-webkit-scrollbar-thumb { background:var(--track); border-radius:4px; border:2px solid transparent; background-clip:padding-box; }
+
+  .card {
+    background:var(--card); border:1px solid var(--card-border); border-radius:13px;
+    padding:11px 12px; margin-bottom:9px; cursor:pointer; position:relative; overflow:hidden;
+    transition:transform .15s, box-shadow .15s, border-color .15s;
+  }
+  .card:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(43,33,64,.14); border-color:rgba(255,92,138,.45); }
+  .card.done { border-color:rgba(22,163,74,.4); }
+  .card.idle { opacity:.82; }
+  .card.waiting { border-color:rgba(217,119,6,.45); }
+  .card.error { border-color:rgba(220,38,38,.4); }
+  .card-top { display:flex; align-items:center; gap:9px; }
+  .tile { width:34px; height:34px; border-radius:9px; flex:none;
+    display:flex; align-items:center; justify-content:center; color:#fff;
+    box-shadow:inset 0 0 0 1px rgba(0,0,0,.06); }
+  .tile svg { width:19px; height:19px; }
+  .tile.sm { width:24px; height:24px; border-radius:7px; }
+  .tile.sm svg { width:14px; height:14px; }
+  .card-id { flex:1; min-width:0; }
+  .card-name { font-size:13px; font-weight:700; letter-spacing:-.01em; }
+  .card-sub { font-size:11px; color:var(--ink2); margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .chip { display:inline-flex; align-items:center; gap:5px; flex:none;
+    font-size:10.5px; font-weight:700; padding:3px 8px; border-radius:99px; }
+  .chip .dot { width:6px; height:6px; border-radius:50%; background:currentColor; }
+  .chip.working { background:var(--ok-bg); color:var(--ok); }
+  .chip.working .dot { animation:pulse 1.8s ease-in-out infinite; }
+  .chip.waiting { background:var(--warn-bg); color:var(--warn); }
+  .chip.done { background:var(--info-bg); color:var(--info); }
+  .chip.error { background:var(--err-bg); color:var(--err); }
+  .chip.stopped { background:var(--stop-bg); color:var(--stop); }
+  .chip.idle { background:var(--track); color:var(--ink2); }
+
+  .card-task { font-size:12px; color:var(--ink); margin:8px 0 7px; line-height:1.35;
+    display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .progress-row { display:flex; align-items:center; gap:8px; }
+  .bar { flex:1; height:6px; border-radius:3px; background:var(--track); overflow:hidden; }
+  .bar-fill { height:100%; border-radius:3px; transition:width .6s cubic-bezier(.3,.8,.3,1); position:relative; }
+  /* transform only, so it runs on the GPU without re-laying out the card */
+  .bar-fill.indet { width:40%; will-change:transform; animation:indet 1.8s cubic-bezier(.45,.05,.55,.95) infinite; }
+  @keyframes indet { from{transform:translateX(-100%);} to{transform:translateX(250%);} }
+  .progress-meta { font-size:10.5px; color:var(--ink2); font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .card-step { font-size:11px; color:var(--ink2); margin-top:7px; display:flex; align-items:center; gap:6px;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .card-step [data-step] { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .card-step .caret { color:var(--accent-text); font-weight:700; }
+  /* fixed width: the text beside it must not shift */
+  .card-step .dots { flex:none; width:1.2em; margin-left:-4px; }
+  .card-step .dots::after { content:"..."; animation:pulse 1.8s ease-in-out infinite; animation-delay:inherit; }
+  @keyframes pulse { 0%,100%{opacity:.25;} 50%{opacity:1;} }
+  @media (prefers-reduced-motion:reduce) { .bar-fill.indet, .chip .dot, .card-step .dots::after { animation:none !important; } }
+
+  .cmd-box { margin-top:9px; background:var(--log-bg); border:1px solid var(--card-border); border-radius:9px;
+    padding:8px 10px; font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11px; color:var(--ink);
+    white-space:pre-wrap; word-break:break-word; max-height:96px; overflow-y:auto; user-select:text; -webkit-user-select:text; }
+  .cmd-actions { display:flex; gap:7px; margin-top:8px; flex-wrap:wrap; }
+  .btn { padding:6px 13px; border-radius:8px; font-size:12px; font-weight:700;
+    transition:filter .15s, transform .1s; border:1px solid transparent; }
+  .btn:active { transform:scale(.97); }
+  .btn.primary { background:var(--grad-fun-strong); color:#fff; }
+  .btn.primary:hover { filter:brightness(1.08); }
+  .btn.ghost { border-color:var(--card-border); color:var(--ink); background:var(--card); }
+  .btn.ghost:hover { background:var(--track); }
+  .btn.sm { padding:4px 10px; font-size:11px; }
+  .btn:disabled, .btn:disabled:hover { opacity:.45; cursor:not-allowed; filter:none; transform:none; }
+
+  .back-row { display:flex; align-items:center; gap:8px; margin-bottom:10px; }
+  .back-btn { display:flex; align-items:center; gap:4px; font-size:12px; font-weight:700; color:var(--accent-text);
+    padding:4px 8px; border-radius:8px; }
+  .back-btn:hover { background:var(--info-bg); }
+  .detail-head { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
+  .detail-path { font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:10.5px; color:var(--ink3);
+    margin:2px 0 10px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .detail-task { font-size:13.5px; font-weight:700; line-height:1.35; margin-bottom:10px; }
+  .stat-row { display:grid; grid-template-columns:repeat(3,1fr); gap:7px; margin-bottom:11px; }
+  .stat { background:var(--card); border:1px solid var(--card-border); border-radius:10px; padding:8px 10px; }
+  .stat b { display:block; font-size:14px; font-variant-numeric:tabular-nums; letter-spacing:-.01em; }
+  .stat span { font-size:10px; color:var(--ink2); font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+  .sect-label { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.07em; color:var(--ink3); margin:12px 0 6px; }
+  .todo { display:flex; align-items:flex-start; gap:8px; padding:5px 2px; font-size:12px; line-height:1.35; }
+  .todo .box { width:16px; height:16px; border-radius:5px; flex:none; margin-top:1px;
+    border:1.5px solid var(--ink3); display:flex; align-items:center; justify-content:center;
+    font-size:10px; color:#fff; transition:all .3s; }
+  .todo.done .box { background:var(--ok); border-color:var(--ok); }
+  .todo.done { color:var(--ink2); text-decoration:line-through; text-decoration-color:var(--ink3); }
+  .todo.now { font-weight:700; }
+  .todo.now .box { border-color:var(--accent-deep); box-shadow:0 0 0 3px rgba(255,92,138,.2); }
+  .log { background:var(--log-bg); border:1px solid var(--card-border); border-radius:10px;
+    padding:9px 11px; font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:10.8px; line-height:1.75;
+    max-height:150px; overflow-y:auto; overscroll-behavior:contain; user-select:text; -webkit-user-select:text; }
+  .log div { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .log .t { color:var(--ink3); margin-right:6px; }
+  .log .read { color:var(--info); } .log .edit { color:var(--accent-text); }
+  .log .run { color:var(--warn); } .log .ok { color:var(--ok); } .log .err { color:var(--err); }
+  .detail-actions { display:flex; gap:7px; margin-top:12px; }
+
+  table.hist { width:100%; border-collapse:collapse; table-layout:fixed; }
+  .hist th:nth-child(1) { width:30px; } .hist th:nth-child(3) { width:50px; }
+  .hist th:nth-child(4) { width:82px; } .hist th:nth-child(5) { width:64px; } .hist th:nth-child(6) { width:12px; }
+  .hist th { font-size:9.5px; text-transform:uppercase; letter-spacing:.08em; color:var(--ink3);
+    text-align:left; padding:6px 6px; border-bottom:1px solid var(--hairline); font-weight:700; }
+  .hist td { padding:8px 6px; border-bottom:1px solid var(--hairline); font-size:12px; vertical-align:middle; }
+  .hist tr.row { cursor:pointer; transition:background .12s; }
+  .hist tr.row:hover { background:var(--track); }
+  .hist .h-task { font-weight:600; font-size:11.5px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .hist .h-proj { font-size:10.5px; color:var(--ink2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .hist .h-dur { font-variant-numeric:tabular-nums; font-size:11px; color:var(--ink2); white-space:nowrap; }
+  .hist .h-when { font-size:10.5px; color:var(--ink3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .hist .chev { color:var(--ink3); font-size:11px; }
+
+  .set-group { background:var(--card); border:1px solid var(--card-border); border-radius:12px; margin-bottom:10px; overflow:hidden; }
+  .set-row { display:flex; align-items:center; gap:10px; padding:10px 12px; border-bottom:1px solid var(--hairline); }
+  .set-row:last-child { border-bottom:none; }
+  .set-row .lbl { flex:1; min-width:0; }
+  .set-row .lbl b { font-size:12.5px; font-weight:600; display:block; }
+  .set-row .lbl small { font-size:10.5px; color:var(--ink2); display:block; margin-top:1px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; }
+  .switch { position:relative; width:38px; height:23px; flex:none; }
+  .switch input { position:absolute; opacity:0; width:100%; height:100%; cursor:pointer; margin:0; }
+  .switch .knob { position:absolute; inset:0; border-radius:99px; background:var(--track); transition:background .2s; pointer-events:none; }
+  .switch .knob::after { content:""; position:absolute; top:2px; left:2px; width:19px; height:19px; border-radius:50%;
+    background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.3); transition:left .2s; }
+  .switch .knob::before { content:"✓"; position:absolute; left:7px; top:2.5px; font-size:11px; font-weight:800; color:#fff; opacity:0; transition:opacity .2s; z-index:1; }
+  .switch input:checked + .knob { background:var(--ok); }
+  .switch input:checked + .knob::after { left:17px; }
+  .switch input:checked + .knob::before { opacity:1; }
+  .check { display:flex; align-items:center; gap:9px; cursor:pointer; flex:1; min-width:0; }
+  .check input { position:absolute; opacity:0; }
+  .check .box { width:18px; height:18px; border-radius:5px; border:1.5px solid var(--ink3); flex:none;
+    display:flex; align-items:center; justify-content:center; font-size:11px; font-weight:800; color:#fff; transition:all .15s; }
+  .check input:checked + .box { background:var(--accent-deep); border-color:var(--accent-deep); }
+  .check input:focus-visible + .box { outline:2px solid var(--accent); outline-offset:2px; }
+  .seg { display:flex; background:var(--track); border-radius:8px; padding:2px; gap:2px; }
+  .seg button { padding:4px 10px; border-radius:6px; font-size:11px; font-weight:600; color:var(--ink2); }
+  .seg button.on { background:var(--card); color:var(--ink); box-shadow:0 1px 3px rgba(43,33,64,.18); }
+  select.poll { font:inherit; font-size:12px; font-weight:600; color:var(--ink); background:var(--card);
+    border:1px solid var(--card-border); border-radius:8px; padding:4px 8px; }
+  .set-foot { text-align:center; font-size:10.5px; color:var(--ink3); padding:4px 0 8px; line-height:1.6; }
+  .set-foot a { color:var(--accent-text); text-decoration:none; font-weight:600; }
+
+  .mb-ico { width:20px; height:20px; border-radius:5px; flex:none; object-fit:contain; }
+  .mb-letter { display:flex; align-items:center; justify-content:center; background:var(--track); color:var(--ink2); font-size:11px; font-weight:800; }
+  .mb-name { flex:1; min-width:0; font-size:12.5px; font-weight:600; text-align:left;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  button.mb-name:hover { color:var(--accent-text); }
+  .mb-note { font-size:10.5px; color:var(--ink3); line-height:1.6; padding:6px 2px 8px; }
+
+  .stuck-line { font-size:11px; font-weight:600; color:var(--warn); margin-top:6px; }
+  .btn.quiet { border-color:var(--hairline); color:var(--ink2); background:transparent; font-weight:600; }
+  .btn.quiet:hover { background:var(--track); }
+  .kbd { font-size:9.5px; font-weight:600; opacity:.7; margin-left:5px; }
+
+  .usage { background:var(--card); border:1px solid var(--card-border); border-radius:12px; margin-bottom:9px; padding:8px 11px; }
+  .usage-head { display:flex; align-items:center; gap:8px; cursor:pointer; min-height:22px; }
+  .usage-caret { color:var(--ink3); font-size:11px; flex:none; }
+  .usage-title { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.07em; color:var(--ink3); }
+  .usage-row { display:flex; gap:14px; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  .usage-row::-webkit-scrollbar { display:none; }
+  .usage-mini { flex:none; }
+  .usage-mini span { font-size:10.5px; font-weight:600; color:var(--ink2); white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .usage-bar { height:4px; border-radius:2px; background:var(--track); overflow:hidden; margin-top:3px; }
+  .usage-bar i { display:block; height:100%; border-radius:2px; background:var(--accent2); transition:width .6s cubic-bezier(.3,.8,.3,1); }
+  .usage-agent { padding:8px 0 6px; border-top:1px solid var(--hairline); }
+  .usage-agent-head { display:flex; align-items:center; gap:7px; margin-bottom:4px; }
+  .usage-agent-head b { font-size:12px; flex:1; min-width:0; }
+  .usage-win { margin:5px 0; }
+  .usage-lbl { display:flex; justify-content:space-between; gap:8px; font-size:10.5px; color:var(--ink2); font-weight:600; font-variant-numeric:tabular-nums; }
+  .usage-sub { font-size:10.5px; color:var(--ink2); margin-top:4px; }
+  .usage-note { font-size:10.5px; color:var(--ink3); margin-top:3px; line-height:1.5; }
+
+  .today-head { font-size:13px; font-weight:800; letter-spacing:-.01em; margin:2px 0 8px; line-height:1.4; }
+  .today-agent { display:flex; align-items:center; gap:7px; font-size:11.5px; color:var(--ink2); font-weight:600; padding:3px 2px; font-variant-numeric:tabular-nums; }
+  .today-item { display:flex; align-items:center; gap:8px; padding:7px 2px; border-bottom:1px solid var(--hairline); }
+  .today-item .t-main { flex:1; min-width:0; }
+  .today-item .h-task { font-size:12px; font-weight:600; line-height:1.4; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .today-item .h-proj { font-size:10.5px; color:var(--ink3); }
+  .today-item .h-dur { font-size:11px; color:var(--ink2); font-variant-numeric:tabular-nums; }
+
+  .mb-search { width:100%; font:inherit; font-size:12px; color:var(--ink); background:var(--card);
+    border:1px solid var(--card-border); border-radius:9px; padding:6px 10px; margin-bottom:9px; }
+  .mb-search::placeholder { color:var(--ink3); }
+  .mb-watch { flex:none; width:100%; padding-left:29px; font-size:11px; color:var(--ink2); }
+  .mb-watch .box { width:15px; height:15px; font-size:9px; border-radius:4px; }
+  .mb-pname { flex:1; min-width:0; font:inherit; font-size:12px; color:var(--ink); background:var(--card);
+    border:1px solid var(--card-border); border-radius:8px; padding:5px 9px; }
+
+  .empty { text-align:center; padding:34px 16px 26px; }
+  .empty svg { width:84px; height:84px; margin-bottom:12px; }
+  .empty b { display:block; font-size:14px; margin-bottom:4px; }
+  .empty p { font-size:12px; color:var(--ink2); margin-bottom:6px; line-height:1.5; }
+
+  #modal-root { position:fixed; inset:0; z-index:90; display:none; align-items:center; justify-content:center;
+    background:rgba(20,16,40,.45); padding:14px; }
+  #modal-root.open { display:flex; }
+  .modal { width:100%; max-height:92%; overflow-y:auto;
+    background:var(--glass-strong); border:1px solid var(--card-border); border-radius:15px; box-shadow:var(--shadow);
+    padding:16px 16px; animation:pop .2s cubic-bezier(.2,.9,.3,1.2); }
+  @keyframes pop { from{opacity:0; transform:scale(.96);} to{opacity:1; transform:none;} }
+  .modal-head { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
+  .modal-head .grow { flex:1; min-width:0; }
+  .modal-task { font-size:14px; font-weight:800; letter-spacing:-.01em; line-height:1.3; margin:8px 0 12px; }
+  .meta-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:7px; margin-bottom:12px; }
+  .transcript { background:var(--log-bg); border:1px solid var(--card-border); border-radius:10px; padding:11px 13px;
+    font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:11px; line-height:1.8; color:var(--ink);
+    white-space:pre-wrap; max-height:160px; overflow-y:auto; user-select:text; -webkit-user-select:text; }
+  .modal-actions { display:flex; gap:7px; margin-top:14px; justify-content:flex-end; flex-wrap:wrap; }
+
+  #toast { position:fixed; bottom:14px; left:50%; transform:translateX(-50%) translateY(8px); z-index:95;
+    background:var(--glass-strong); border:1px solid var(--card-border); border-radius:99px; box-shadow:var(--shadow);
+    padding:8px 16px; font-size:12px; font-weight:600; opacity:0; pointer-events:none;
+    transition:opacity .25s, transform .25s; max-width:calc(100vw - 28px); text-align:center; }
+  #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
+
+  .confetti { position:absolute; left:50%; top:40%; width:7px; height:7px; border-radius:2px; pointer-events:none;
+    animation:conf .95s cubic-bezier(.2,.7,.4,1) forwards; z-index:5; }
+  @keyframes conf { 0%{transform:translate(0,0) rotate(0); opacity:1;} 100%{transform:translate(var(--dx),var(--dy)) rotate(var(--rot)); opacity:0;} }
+</style>
+</head>
+<body data-theme="light">
+<div id="panel" role="dialog" aria-label="KitCutBar panel"></div>
+<div id="modal-root"></div>
+<div id="toast" role="status"></div>
+
+<script>
+'use strict';
+const P_CLAUDE = "m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z";
+const P_OPENAI = "M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z";
+const P_GEMINI = "M11.04 19.32Q12 21.51 12 24q0-2.49.93-4.68.96-2.19 2.58-3.81t3.81-2.55Q21.51 12 24 12q-2.49 0-4.68-.93a12.3 12.3 0 0 1-3.81-2.58 12.3 12.3 0 0 1-2.58-3.81Q12 2.49 12 0q0 2.49-.96 4.68-.93 2.19-2.55 3.81a12.3 12.3 0 0 1-3.81 2.58Q2.49 12 0 12q2.49 0 4.68.96 2.19.93 3.81 2.55t2.55 3.81";
+const P_QWEN = "M19.92 2.826h-5.906c0-.251-.065-.503-.195-.727l-.791-1.37A1.454 1.454 0 0 0 11.768 0h-1.58a1.454 1.454 0 0 0-1.26.727L6.506 4.92a1.454 1.454 0 0 0 0 1.455l.791 1.37a1.454 1.454 0 0 0 1.26.727h11.361a1.454 1.454 0 0 0 1.26-.727l.791-1.37a1.454 1.454 0 0 0 0-1.455l-.791-1.37a1.454 1.454 0 0 0-1.26-.727ZM.398 9.906l2.952 5.115a1.454 1.454 0 0 0-.533.533l-.791 1.37a1.454 1.454 0 0 0 0 1.455l.791 1.37a1.454 1.454 0 0 0 1.26.727h4.84a1.454 1.454 0 0 0 1.26-.727l.791-1.37a1.454 1.454 0 0 0 0-1.455L5.287 7.085a1.454 1.454 0 0 0-1.26-.727h-1.58a1.454 1.454 0 0 0-1.26.727l-.791 1.37a1.454 1.454 0 0 0 0 1.455Zm15.894 13.368 2.952-5.115c.218.126.467.195.727.195h1.58a1.454 1.454 0 0 0 1.26-.727l.791-1.37a1.454 1.454 0 0 0 0-1.455L21.18 10.61a1.454 1.454 0 0 0-1.26-.727h-1.58a1.454 1.454 0 0 0-1.26.727l-5.681 9.839a1.454 1.454 0 0 0 0 1.455l.791 1.37a1.454 1.454 0 0 0 1.26.726h1.58a1.454 1.454 0 0 0 1.26-.726Z";
+
+const AGENTS = {
+  claude: { name:'Claude Code', tile:'#D97757', bar:'#C15F3C',
+    icon:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="'+P_CLAUDE+'"/></svg>' },
+  codex:  { name:'Codex CLI', tile:'#0D0D0D', bar:'#1A1A1A',
+    icon:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="'+P_OPENAI+'"/></svg>' },
+  gemini: { name:'Gemini CLI', tile:'#FFFFFF', bar:'linear-gradient(90deg,#4285F4,#9B72CB,#D96570)',
+    icon:'<svg viewBox="0 0 24 24"><defs><linearGradient id="gemg" x1="0" y1="24" x2="24" y2="0" gradientUnits="userSpaceOnUse"><stop stop-color="#4285F4"/><stop offset=".5" stop-color="#9B72CB"/><stop offset="1" stop-color="#D96570"/></linearGradient></defs><path fill="url(#gemg)" d="'+P_GEMINI+'"/></svg>' },
+  qwen:   { name:'Qwen Code', tile:'#615CED', bar:'#5B54D6',
+    icon:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="'+P_QWEN+'"/></svg>' },
+};
+const GLYPH = '<svg viewBox="0 0 24 24"><defs><linearGradient id="kcbg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="#c2410c"/><stop offset=".52" stop-color="#d6336c"/><stop offset="1" stop-color="#6d3ff0"/></linearGradient></defs><rect x="1" y="1" width="22" height="22" rx="6.5" fill="url(#kcbg)"/><path d="M6.2 11 L7 4.8 L11.2 8.4 Z" fill="#fff"/><path d="M17.8 11 L17 4.8 L12.8 8.4 Z" fill="#fff"/><path d="M7.5 9 L7.9 6.7 L9.5 8.1 Z" fill="#ffb3c7"/><path d="M16.5 9 L16.1 6.7 L14.5 8.1 Z" fill="#ffb3c7"/><circle cx="12" cy="13.6" r="6.6" fill="#fff"/><circle cx="7.7" cy="15.5" r="1.15" fill="#ffc9da"/><circle cx="16.3" cy="15.5" r="1.15" fill="#ffc9da"/><circle cx="9.7" cy="12.9" r="1.25" fill="#2b2140"/><circle cx="14.3" cy="12.9" r="1.25" fill="#2b2140"/><circle cx="10.1" cy="12.5" r=".42" fill="#fff"/><circle cx="14.7" cy="12.5" r=".42" fill="#fff"/><path d="M11.4 14.9 h1.2 l-.6 .8 Z" fill="#ff5c8a"/><path d="M10.5 16.1 q.75 .8 1.5 0 q.75 .8 1.5 0" stroke="#2b2140" stroke-width=".7" fill="none" stroke-linecap="round"/><path d="M6 13.2 l2.3 .4 M6.2 15.4 l2.2 -.3 M18 13.2 l-2.3 .4 M17.8 15.4 l-2.2 -.3" stroke="#2b2140" stroke-width=".55" opacity=".5" stroke-linecap="round"/></svg>';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+function fmtDur(sec){ sec=Math.round(sec||0); if(sec<60) return sec+'s'; const m=Math.floor(sec/60), s=sec%60;
+  if(m<60) return m+'m '+String(s).padStart(2,'0')+'s'; return Math.floor(m/60)+'h '+String(m%60).padStart(2,'0')+'m'; }
+function fmtTok(n){ n=n||0; return n>=1000 ? (n/1000).toFixed(1)+'k' : String(n); }
+function fmtBig(n){ n=n||0; if(n>=1e6) return (n/1e6).toFixed(1)+'M'; if(n>=1e3) return (n/1e3).toFixed(1)+'k'; return String(n); }
+function fmtHM(sec){ if((sec||0)<60) return (sec||0)+'s'; const t=Math.round((sec||0)/60), h=Math.floor(t/60), m=t%60;
+  return h ? h+'h '+String(m).padStart(2,'0')+'m' : m+'m'; }
+// "Dec 29, 15:14": the time if that is today, else the date.
+function whenShort(w){
+  const m=/^(\w+ \d+), (\d+:\d+)$/.exec(w||''); if(!m) return w||'';
+  const today=new Date().toLocaleDateString('en-US',{month:'short',day:'numeric'});
+  return m[1]===today ? m[2] : m[1];
+}
+function resetLabel(ts){
+  if(!ts) return 'reset';
+  const d=new Date(ts*1000), now=new Date();
+  if(d.toDateString()===now.toDateString())
+    return 'resets '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0');
+  return 'resets '+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()];
+}
+
+const T = window.__TAURI__;
+const invoke = T ? T.core.invoke : null;
+const listen = T ? T.event.listen : null;
+
+const state = {
+  route:{view:'active'}, sessions:[], history:[], historyCount:0,
+  settings:{ launch:true, menubar:'count', poll:2, paused:false,
+    notify_done:true, notify_input:true, notify_error:true, notify_stuck:true, stuck_minutes:10,
+    sound:false, approvals:true, shortcuts:true, rules:true,
+    agents:{claude:true,codex:true,gemini:true,qwen:true} },
+  renderedLog:{},
+  hook:{installed:false, files:[]},
+  qwenHook:{installed:false, files:[]},
+  rules:[],
+  usage:{ list:null, open:false },
+  histMode:'all', daily:null,
+  mb:{ data:null, loaded:false, failed:false, busy:false, busyId:null, q:'', caret:0, searchFocus:false, pname:'' },
+};
+let lastSig = '';
+let prevStatuses = {};
+// stuck is bucketed to whole minutes so quiet_for ticking every second doesn't re-render
+const sigOf = ss => ss.map(s=>
+  s.id+':'+s.status+':'+s.task+':'+(s.todos||[]).length+':'+(s.approvals||[]).map(a=>a.id+(a.rule?'r':'')).join(',')+':'+(s.pending_cmd||'')+':'+(s.terminal?1:0)+':'+(s.jump?1:0)+':'+(s.stuck?'k'+Math.floor((s.quiet_for||0)/60):'')).join('|');
+
+const STATUS_LABEL = { working:'Working', waiting:'Needs input', done:'Done', error:'Error', stopped:'Stopped', idle:'Idle' };
+// Start looping animations where the clock says they should be, so re-rendering a card
+// doesn't make them jump back to the beginning. All loops last 1.8s.
+function inPhase(){ return 'animation-delay:-'+(Date.now()%1800)+'ms'; }
+function chip(st){ return '<span class="chip '+st+'"><span class="dot" style="'+inPhase()+'"></span>'+(STATUS_LABEL[st]||st)+'</span>'; }
+function tile(agent, sm){ const a=AGENTS[agent]||AGENTS.claude;
+  return '<span class="tile'+(sm?' sm':'')+'" style="background:'+a.tile+(agent==='gemini'?';box-shadow:inset 0 0 0 1px rgba(43,33,64,.15)':'')+'">'+a.icon+'</span>'; }
+function progressOf(s){
+  if(s.todos && s.todos.length){ const d=s.todos.filter(t=>t.done).length;
+    return { pct:Math.round(d/s.todos.length*100), label:d+'/'+s.todos.length+' tasks', det:false }; }
+  return { pct:0, label:'', det:true };
+}
+
+function approvalParts(s, sm, kbd){
+  const reqs = s.approvals||[], req = reqs[0];
+  const sz = sm?' sm':'';
+  let box='';
+  if(req){
+    box = '<div class="cmd-box"><b>'+esc(req.tool)+'</b>\n'+esc(req.detail)+'</div>';
+    if(reqs.length>1) box += '<div style="font-size:11px;color:var(--ink2);margin-top:6px">+'+(reqs.length-1)+' more waiting</div>';
+    if(req.truncated) box += '<div style="font-size:11px;color:var(--warn);margin-top:6px;line-height:1.4">Too long to show in full — review it in the terminal.</div>';
+  } else if(s.status==='waiting' && s.pending_cmd){
+    box = '<div class="cmd-box">'+esc(s.pending_cmd)+'</div>';
+  }
+  const can = state.settings.approvals && (req || (s.status==='waiting' && s.terminal));
+  const reqAttr = req ? ' data-req="'+esc(req.id)+'"' : '';
+  const btns = can
+    ? '<button class="btn primary'+sz+'" data-action="approval" data-id="'+esc(s.id)+'"'+reqAttr+' data-intent="approve"'+(req&&req.truncated?' disabled':'')+'>✓ Approve'+(kbd?'<span class="kbd">⌘↩</span>':'')+'</button>'+
+      '<button class="btn ghost'+sz+'" data-action="approval" data-id="'+esc(s.id)+'"'+reqAttr+' data-intent="deny">✕ Deny'+(kbd?'<span class="kbd">⌘⌫</span>':'')+'</button>'+
+      (req&&req.rule ? '<button class="btn quiet'+sz+'" data-action="approval-always" data-req="'+esc(req.id)+'" title="Allows exactly this command, in this folder, every time">Always allow this</button>' : '')
+    : '';
+  return {box, btns};
+}
+
+// Without a task list there is nothing to measure: animate only while the agent works,
+// and show no bar at all when it is idle or waiting.
+function barHTML(s){
+  const p = progressOf(s), color = (AGENTS[s.agent]||AGENTS.claude).bar;
+  if(p.det && s.status==='working') return '<div class="bar"><div class="bar-fill indet" style="background:'+color+';'+inPhase()+'"></div></div>';
+  if(p.det && s.status!=='done') return '';
+  return '<div class="bar"><div class="bar-fill" style="width:'+(s.status==='done'?100:p.pct)+'%;background:'+color+'"></div></div>';
+}
+function metaHTML(s){
+  const p = progressOf(s), time = '<span data-elapsed>'+fmtDur(s.elapsed)+'</span>';
+  if(s.status==='idle') return (p.det?'':p.label+' · ')+'Last run '+time;
+  return (p.det?'':(s.status==='done'?'100%':p.label)+' · ')+time;
+}
+
+function cardHTML(s){
+  const stepTxt = s.status==='working' ? esc(s.step||'Thinking')
+    : s.status==='waiting' ? ((s.approvals||[]).length||s.pending_cmd ? 'Waiting for your approval' : 'Waiting for your answer in the terminal')
+    : s.status==='idle' ? 'Idle — waiting for your next prompt'
+    : s.status==='done' ? 'Finished in '+fmtDur(s.elapsed)+' — nice.'
+    : 'Stopped with errors';
+  const kbd = state.settings.shortcuts && s.id===(state.sessions.find(x=>(x.approvals||[]).length)||{}).id;
+  const termBtn = s.jump
+    ? '<button class="btn ghost sm" data-action="jump" data-id="'+esc(s.id)+'">Go to terminal</button>'
+    : '<button class="btn ghost sm" data-action="terminal" data-path="'+esc(s.path)+'">⌘ Terminal</button>';
+  let extra='';
+  if(s.status==='waiting' || (s.approvals||[]).length){
+    const ap = approvalParts(s, true, kbd);
+    extra = ap.box+'<div class="cmd-actions">'+ap.btns+termBtn+'</div>';
+  } else if(s.jump){
+    extra = '<div class="cmd-actions">'+termBtn+'</div>';
+  }
+  const stuckMin = Math.floor((s.quiet_for||0)/60);
+  const stuckLine = s.stuck ? '<div class="stuck-line">⚠ No progress for '+(stuckMin<1?'<1':stuckMin)+'m</div>' : '';
+  return '<div class="card '+s.status+'" data-card="'+esc(s.id)+'" data-action="open-session" data-id="'+esc(s.id)+'" role="button" tabindex="0">'+
+    '<div class="card-top">'+tile(s.agent)+
+      '<div class="card-id"><div class="card-name">'+(AGENTS[s.agent]||{name:s.agent}).name+'</div>'+
+      '<div class="card-sub">'+esc(s.project)+' · '+esc(s.model)+'</div></div>'+chip(s.status)+'</div>'+
+    '<div class="card-task">'+esc(s.task)+'</div>'+
+    '<div class="progress-row">'+barHTML(s)+'<span class="progress-meta" data-meta>'+metaHTML(s)+'</span></div>'+
+    '<div class="card-step"><span class="caret">▸</span><span data-step>'+stepTxt+'</span>'+(s.status==='working'?'<span class="dots" style="'+inPhase()+'"></span>':'')+'</div>'+
+    stuckLine+extra+'</div>';
+}
+
+function usageView(){
+  const open = state.usage.open;
+  // Collapsed: only agents with numbers. Expanded: all, so Claude can be connected.
+  const list = (state.usage.list||[]).filter(a=>open||(a.windows&&a.windows.length)||a.tokens_today!=null);
+  if(!(state.usage.list||[]).length) return '';
+  const none = '<div class="usage-mini"><span>Usage and limits</span></div>';
+  const nameOf = a=>esc((AGENTS[a.agent]||{name:a.agent}).name);
+  const short = a=>nameOf(a).split(' ')[0];
+  const leftOf = w=>Math.max(0, Math.round(100-(w.used_percent||0)));
+  let inner;
+  if(!open){
+    inner = '<div class="usage-row">'+list.map(a=>{
+      const w = (a.windows||[]).reduce((m,x)=>!m||(x.used_percent||0)>(m.used_percent||0)?x:m, null);
+      const txt = w
+        ? short(a)+' '+leftOf(w)+'% left · '+resetLabel(w.resets_at)
+        : short(a)+' '+fmtBig(a.tokens_today)+' tokens';
+      return '<div class="usage-mini"><span>'+txt+'</span>'+
+        (w?'<div class="usage-bar"><i style="width:'+leftOf(w)+'%"></i></div>':'')+'</div>';
+    }).join('')+(list.length?'':none)+'</div>';
+  } else {
+    inner = list.map(a=>{
+      const wins = (a.windows||[]).map(w=>
+        '<div class="usage-win"><div class="usage-lbl"><span>'+esc(w.label)+'</span><span>'+leftOf(w)+'% left · '+resetLabel(w.resets_at)+'</span></div>'+
+        '<div class="usage-bar"><i style="width:'+leftOf(w)+'%"></i></div></div>').join('');
+      const conn = a.agent==='claude'
+        ? (a.connected
+          ? '<button class="btn quiet sm" data-action="usage-connect" data-on="0">Disconnect</button>'
+          : '<button class="btn ghost sm" data-action="usage-connect" data-on="1">Connect</button>')
+        : '';
+      return '<div class="usage-agent"><div class="usage-agent-head">'+tile(a.agent,true)+'<b>'+nameOf(a)+'</b>'+conn+'</div>'+
+        wins+
+        (a.tokens_today!=null?'<div class="usage-sub">'+fmtBig(a.tokens_today)+' tokens today, including cached</div>':'')+
+        (a.note?'<div class="usage-note">'+esc(a.note)+'</div>':'')+'</div>';
+    }).join('');
+  }
+  return '<div class="usage"><div class="usage-head" data-action="usage-toggle" role="button" tabindex="0" aria-expanded="'+open+'">'+
+    '<span class="usage-caret">'+(open?'▾':'▸')+'</span>'+(open?'<span class="usage-title">Usage</span>':inner)+'</div>'+
+    (open?inner:'')+'</div>';
+}
+async function refreshUsage(){
+  try{ state.usage.list = await invoke('get_usage'); }catch(e){ return; }
+  if(state.route.view==='active') renderPanel(true);
+}
+function toggleUsage(){
+  state.usage.open = !state.usage.open;
+  try{ localStorage.setItem('kitcutbar-usage-open', state.usage.open?'1':'0'); }catch(e){}
+  renderPanel(true);
+}
+
+function activeView(){
+  if(!state.sessions.length){
+    return usageView()+'<div class="empty">'+
+      '<svg viewBox="0 0 96 96" fill="none"><circle cx="48" cy="56" r="30" fill="var(--info-bg)"/><path d="M30 46 L33 28 L46 38 Z" fill="var(--accent-deep)"/><path d="M66 46 L63 28 L50 38 Z" fill="var(--accent-deep)"/><path d="M34.5 42 L36 33 L42 38.5 Z" fill="#ffc9da"/><path d="M61.5 42 L60 33 L54 38.5 Z" fill="#ffc9da"/><circle cx="48" cy="54" r="20" fill="var(--accent-deep)"/><path d="M38 54q3 3.4 6 0M52 54q3 3.4 6 0" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><path d="M46.4 60h3.2l-1.6 2.2Z" fill="#ffc9da"/><circle cx="35" cy="60" r="2.6" fill="#ffc9da" opacity=".7"/><circle cx="61" cy="60" r="2.6" fill="#ffc9da" opacity=".7"/><text x="72" y="26" font-size="13" fill="var(--ink2)">z</text><text x="81" y="16" font-size="9" fill="var(--ink3)">z</text></svg>'+
+      '<b>All agents are napping 😴</b><p>Start Claude Code, Codex, Gemini CLI or Qwen Code<br>in any project — they\'ll appear here automatically.</p></div>';
+  }
+  return usageView()+state.sessions.map(cardHTML).join('');
+}
+
+function todayView(){
+  const d = state.daily;
+  if(!d) return '<div class="empty"><p>Loading…</p></div>';
+  if(!d.finished && !(d.items||[]).length) return '<div class="empty"><b>Nothing finished yet today.</b></div>';
+  const head = '<div class="today-head">'+esc(d.finished)+' finished, '+esc(d.failed)+' failed, '+fmtHM(d.seconds)+' of agent time</div>';
+  const agents = (d.by_agent||[]).map(a=>
+    '<div class="today-agent">'+tile(a.agent,true)+'<span style="flex:1">'+esc((AGENTS[a.agent]||{name:a.agent}).name)+'</span>'+
+    '<span>'+esc(a.count)+' runs · '+fmtHM(a.seconds)+'</span></div>').join('');
+  const items = (d.items||[]).map(it=>
+    '<div class="today-item">'+tile(it.agent,true)+
+    '<div class="t-main"><div class="h-task">'+esc(it.task)+'</div><div class="h-proj">'+esc(it.project)+' · '+esc(it.time)+'</div></div>'+
+    '<span class="h-dur">'+fmtDur(it.elapsed)+'</span>'+chip(it.status==='error'?'error':'done')+'</div>').join('');
+  return head+(agents?'<div class="sect-label">By agent</div>'+agents:'')+(items?'<div class="sect-label">Runs</div>'+items:'');
+}
+async function loadDaily(){
+  try{ state.daily = await invoke('daily_summary', {date:null}); }catch(e){ state.daily = null; }
+  if(state.route.view==='history' && state.histMode==='today') renderPanel(true);
+}
+function historyView(){
+  const seg = '<div class="seg" style="margin-bottom:10px;width:max-content">'+
+    '<button data-action="hist-mode" data-mode="today" class="'+(state.histMode==='today'?'on':'')+'">Today</button>'+
+    '<button data-action="hist-mode" data-mode="all" class="'+(state.histMode==='all'?'on':'')+'">All</button></div>';
+  if(state.histMode==='today') return seg+todayView();
+  if(!state.history.length) return seg+'<div class="empty"><b>No history yet</b><p>Finished runs will land here.</p></div>';
+  const rows = state.history.map(h=>
+    '<tr class="row" data-action="hist-open" data-id="'+esc(h.id)+'" tabindex="0">'+
+    '<td>'+tile(h.agent,true)+'</td>'+
+    '<td><div class="h-task">'+esc(h.task)+'</div><div class="h-proj">'+esc(h.project)+'</div></td>'+
+    '<td class="h-dur">'+fmtDur(h.elapsed)+'</td>'+
+    '<td>'+chip(h.status)+'</td>'+
+    '<td class="h-when">'+esc(whenShort(h.when))+'</td>'+
+    '<td class="chev">›</td></tr>').join('');
+  return seg+'<table class="hist"><thead><tr><th></th><th>Run</th><th>Time</th><th>Result</th><th>When</th><th></th></tr></thead><tbody>'+rows+'</tbody></table>';
+}
+
+function switchRow(key, settingKey, title, sub){
+  const on = state.settings[settingKey];
+  return '<div class="set-row"><div class="lbl"><b>'+title+'</b>'+(sub?'<small>'+sub+'</small>':'')+'</div>'+
+    '<label class="switch"><input type="checkbox" data-key="'+key+'" '+(on?'checked':'')+' aria-label="'+title+'"><span class="knob"></span></label></div>';
+}
+function settingsView(){
+  const s = state.settings;
+  const paths={claude:'~/.claude/projects',codex:'~/.codex/sessions',gemini:'~/.gemini/tmp/logs',qwen:'~/.qwen/projects/chats'};
+  const agentRows = Object.keys(AGENTS).map(k=>
+    '<div class="set-row"><label class="check"><input type="checkbox" data-agent="'+k+'" '+(s.agents[k]?'checked':'')+'><span class="box">'+(s.agents[k]?'✓':'')+'</span>'+
+      tile(k,true)+'<span class="lbl"><b>'+AGENTS[k].name+'</b><small>'+paths[k]+'</small></span></label></div>').join('');
+  const seg = ['icon','count','percent','status'].map(m=>
+    '<button data-action="menubar-mode" data-mode="'+m+'" class="'+(s.menubar===m?'on':'')+'">'+({icon:'Icon',count:'Count',percent:'%',status:'Agent status'})[m]+'</button>').join('');
+  const ruleRows = (state.rules||[]).map(r=>
+    '<div class="set-row"><div class="lbl"><b style="word-break:break-all">'+esc(r.command)+'</b><small>'+esc(r.path)+' · used '+esc(r.uses)+'×</small></div>'+
+    '<button class="btn ghost sm" data-action="rule-remove" data-id="'+esc(r.id)+'">Remove</button></div>').join('');
+  return '<div class="back-row"><button class="back-btn" data-action="back">‹ Back</button></div>'+
+    '<div class="sect-label" style="margin-top:0">General</div><div class="set-group">'+
+      switchRow('launch','launch','Launch at login','')+
+      '<div class="set-row"><div class="lbl"><b>Menu bar shows</b></div><div class="seg">'+seg+'</div></div>'+
+      '<div class="set-row"><div class="lbl"><b>Check for activity</b></div>'+
+      '<select class="poll" data-key="poll" aria-label="Check interval">'+
+      [1,2,5].map(v=>'<option value="'+v+'" '+(s.poll===v?'selected':'')+'>every '+v+'s</option>').join('')+'</select></div>'+
+      switchRow('shortcuts','shortcuts','Keyboard shortcuts','⌃⌥K opens KitCutBar. In the panel: ⌘↩ approve, ⌘⌫ deny.')+
+    '</div>'+
+    '<div class="sect-label">Notifications</div><div class="set-group">'+
+      switchRow('notifyDone','notify_done','When an agent finishes','')+
+      switchRow('notifyInput','notify_input','When input is needed','')+
+      switchRow('notifyError','notify_error','On errors','')+
+      switchRow('notifyStuck','notify_stuck','Agent looks stuck','')+
+      '<div class="set-row"><div class="lbl"><b>Stuck after</b></div>'+
+      '<select class="poll" data-key="stuckMinutes" aria-label="Stuck threshold">'+
+      [5,10,15,30].map(v=>'<option value="'+v+'" '+(s.stuck_minutes===v?'selected':'')+'>'+v+'m</option>').join('')+'</select></div>'+
+      switchRow('sound','sound','Play a sound','system sound')+
+    '</div>'+
+    '<div class="sect-label">Approvals</div><div class="set-group">'+
+      '<div class="set-row"><div class="lbl"><b>Claude Code approvals</b><small>adds a hook to your Claude settings; works in any terminal</small></div>'+
+      '<label class="switch"><input type="checkbox" data-hook '+(state.hook.installed?'checked':'')+' aria-label="Claude Code approvals" title="'+esc((state.hook.files||[]).join('\n'))+'"><span class="knob"></span></label></div>'+
+      '<div class="set-row"><div class="lbl"><b>Qwen approvals</b><small>adds a hook to your Qwen settings; works in any terminal</small></div>'+
+      '<label class="switch"><input type="checkbox" data-qwen-hook '+(state.qwenHook.installed?'checked':'')+' aria-label="Qwen approvals" title="'+esc((state.qwenHook.files||[]).join('\n'))+'"><span class="knob"></span></label></div>'+
+      switchRow('approvals','approvals','Approve from the panel','Codex and Gemini: Terminal.app only')+
+      switchRow('rules','rules','Use Always allow rules','')+
+      ruleRows+
+    '</div>'+
+    '<div class="sect-label">Monitored agents</div><div class="set-group">'+agentRows+
+      '<div class="set-row"><button class="btn ghost sm" data-action="custom-agent">＋ Watch a custom log file…</button></div></div>'+
+    '<div class="set-foot">KitCutBar v0.1.0 · MIT · <a href="https://github.com/agungdp150/kitcutbar" target="_blank" rel="noopener">github.com/agungdp150/kitcutbar</a><br>Changes Claude or Qwen settings only when you turn on approvals or usage.</div>';
+}
+
+function mbRow(it){
+  const m = state.mb, dis = m.busy?' disabled':'';
+  const ico = it.icon
+    ? '<img class="mb-ico" src="'+esc(it.icon)+'" alt="">'
+    : '<span class="mb-ico mb-letter">'+esc((it.name||'?').charAt(0).toUpperCase())+'</span>';
+  const name = '<button class="mb-name" data-action="mb-open" data-id="'+esc(it.id)+'"'+dis+' title="Open '+esc(it.name)+'">'+esc(it.name)+'</button>';
+  const label = m.busy && m.busyId===it.id ? 'Moving…' : (it.hidden?'Take out':'Hide');
+  const watch = !it.hidden ? '' : it.watchable
+    ? '<label class="check mb-watch"><input type="checkbox" data-watch="'+esc(it.id)+'" '+(it.watched?'checked':'')+dis+'><span class="box">'+(it.watched?'✓':'')+'</span><span>Show when it changes</span></label>'
+    : '';
+  return '<div class="set-row" style="flex-wrap:wrap;row-gap:6px">'+ico+name+
+    '<button class="btn ghost sm" data-action="mb-move" data-id="'+esc(it.id)+'" data-hide="'+(it.hidden?'0':'1')+'"'+dis+'>'+label+'</button>'+watch+'</div>';
+}
+function mbView(){
+  const m = state.mb;
+  if(!m.data){
+    if(m.failed) return '<div class="empty"><b>Menu bar</b><p>Couldn\'t load the menu bar state.</p>'+
+      '<button class="btn ghost" data-action="mb-recheck">Check again</button></div>';
+    return '<div class="empty"><p>Loading…</p></div>';
+  }
+  const d = m.data, dis = m.busy?' disabled':'';
+  if(!d.trusted){
+    return '<div class="empty"><b>Accessibility needed</b><p>To move and list menu bar icons, macOS needs you to allow KitCutBar in Accessibility.</p>'+
+      '<div style="display:flex;gap:7px;justify-content:center;margin-top:8px">'+
+      '<button class="btn primary" data-action="mb-allow"'+dis+'>Allow access</button>'+
+      '<button class="btn ghost" data-action="mb-recheck"'+dis+'>Check again</button></div></div>';
+  }
+  if(!d.enabled){
+    return '<div class="empty"><b>Menu bar</b><p>Tuck menu bar icons you rarely need behind a small ‹ button.</p>'+
+      '<button class="btn primary" data-action="mb-enable" data-on="1"'+dis+'>Turn on</button></div>';
+  }
+  const q = (m.q||'').trim().toLowerCase();
+  const match = i=>!q||(i.name||'').toLowerCase().includes(q);
+  const hidden = d.items.filter(i=>i.hidden&&match(i)), visible = d.items.filter(i=>!i.hidden&&match(i));
+  const profiles = (d.profiles||[]).map(p=>{
+    const applying = m.busy && m.busyId==='p:'+p.name;
+    return '<div class="set-row"><div class="lbl"><b>'+esc(p.name)+'</b>'+(p.active?'<small>active</small>':'')+'</div>'+
+      '<button class="btn ghost sm" data-action="mb-profile-apply" data-name="'+esc(p.name)+'"'+dis+'>'+(applying?'Applying…':'Apply')+'</button>'+
+      '<button class="btn ghost sm" data-action="mb-profile-delete" data-name="'+esc(p.name)+'"'+dis+'>Delete</button></div>';
+  }).join('');
+  const saving = m.busy && m.busyId==='save';
+  return '<input class="mb-search" type="text" placeholder="Search icons ( / )" aria-label="Search menu bar icons">'+
+    '<div class="set-group"><div class="set-row"><div class="lbl"><b>Hidden icons</b></div>'+
+      '<button class="btn ghost sm" data-action="mb-reveal" data-on="'+(d.revealed?'0':'1')+'"'+dis+'>'+(d.revealed?'Hide now':'Show for now')+'</button></div></div>'+
+    '<div class="sect-label">Hidden ('+hidden.length+')</div>'+
+    (hidden.length
+      ? '<div class="set-group">'+hidden.map(mbRow).join('')+'</div>'
+      : '<p style="font-size:11.5px;color:var(--ink2);padding:2px 2px 4px">'+(q?'No matches.':'Nothing hidden yet. Choose Hide on an icon below.')+'</p>')+
+    '<div class="sect-label">Always visible ('+visible.length+')</div>'+
+    (visible.length ? '<div class="set-group">'+visible.map(mbRow).join('')+'</div>' : '')+
+    '<div class="sect-label">Profiles</div><div class="set-group">'+
+      (profiles || '<div class="set-row"><div class="lbl"><small>No profiles yet.</small></div></div>')+
+      '<div class="set-row"><input class="mb-pname" data-mb-pname type="text" placeholder="Profile name" aria-label="Profile name">'+
+      '<button class="btn ghost sm" data-action="mb-profile-save"'+dis+'>'+(saving?'Saving…':'Save current')+'</button></div></div>'+
+    '<div class="mb-note">The pointer moves by itself for a second while an icon is moved. New apps may start in the hidden group. "Show when it changes" appears only for icons that describe themselves in text; most apps only draw a picture.</div>'+
+    '<button class="btn ghost sm" data-action="mb-enable" data-on="0"'+dis+'>Turn off</button>';
+}
+async function mbLoad(){
+  const m = state.mb;
+  if(m.loaded || m.busy) return;
+  m.busy = true;
+  try{ m.data = await invoke('menubar_state'); m.loaded = true; m.failed = false; }
+  catch(err){ m.failed = true; toast(String(err)); }
+  m.busy = false;
+  if(state.route.view==='menubar') renderPanel(true);
+}
+async function mbReload(){
+  const m = state.mb, seq = m.seq = (m.seq||0)+1;
+  let d;
+  try{ d = await invoke('menubar_state'); }catch(e){ return; }
+  if(seq!==m.seq) return; // a newer reload or action has fresher state
+  m.data = d; m.loaded = true; m.failed = false;
+  if(state.route.view==='menubar' && !state.mb.busy) renderPanel(true);
+}
+async function mbCall(cmd, args, busyId){
+  const m = state.mb;
+  if(m.busy) return;
+  m.busy = true; m.busyId = busyId||null; m.seq = (m.seq||0)+1;
+  if(state.route.view==='menubar') renderPanel(true);
+  try{
+    const d = await invoke(cmd, args);
+    m.data = d || await invoke('menubar_state');
+    m.loaded = true; m.failed = false;
+  }catch(err){
+    toast(String(err));
+    try{ m.data = await invoke('menubar_state'); }catch(e){}
+  }
+  m.busy = false; m.busyId = null;
+  if(state.route.view==='menubar') renderPanel(true);
+}
+
+function detailView(s){
+  const todos = (s.todos && s.todos.length) ? '<div class="sect-label">Tasks</div>'+s.todos.map((t,i)=>{
+    const now = !t.done && s.todos.slice(0,i).every(x=>x.done) && s.status==='working';
+    return '<div class="todo'+(t.done?' done':'')+(now?' now':'')+'"><span class="box">'+(t.done?'✓':'')+'</span><span>'+esc(t.label)+'</span></div>';
+  }).join('') : '';
+  const log = (s.log||[]).map(l=>'<div><span class="t">'+esc(l.t)+'</span><span class="'+esc(l.kind)+'">'+esc(l.text)+'</span></div>').join('');
+  state.renderedLog[s.id] = (s.log||[]).length;
+  const ap = approvalParts(s, false);
+  const showApproval = s.status==='waiting' || (s.approvals||[]).length>0;
+  const actions = (showApproval?ap.btns:'')+
+    (s.jump
+      ? '<button class="btn ghost" data-action="jump" data-id="'+esc(s.id)+'">Go to terminal</button>'
+      : '<button class="btn ghost" data-action="terminal" data-path="'+esc(s.path)+'">⌘ Open Terminal</button>')+
+    (s.path ? '<button class="btn ghost" data-action="finder" data-path="'+esc(s.path)+'">Reveal in Finder</button>' : '');
+  return '<div class="back-row"><button class="back-btn" data-action="back">‹ All agents</button><span style="flex:1"></span>'+chip(s.status)+'</div>'+
+    '<div class="detail-head">'+tile(s.agent)+'<div><div class="card-name" style="font-size:14px">'+(AGENTS[s.agent]||{name:s.agent}).name+'</div>'+
+    '<div class="card-sub">'+esc(s.model)+' · started '+esc(s.started)+'</div></div></div>'+
+    '<div class="detail-path">'+esc(s.path||'path unknown')+'</div>'+
+    '<div class="detail-task">'+esc(s.task)+'</div>'+
+    '<div class="stat-row"><div class="stat"><b data-elapsed>'+fmtDur(s.elapsed)+'</b><span>Elapsed</span></div>'+
+    '<div class="stat"><b data-tokens>'+fmtTok(s.tokens)+'</b><span>Tokens</span></div>'+
+    '<div class="stat"><b data-files>'+(s.files||0)+'</b><span>Files</span></div></div>'+
+    '<div class="progress-row" style="margin-bottom:2px">'+barHTML(s)+
+    '<span class="progress-meta" data-meta>'+metaHTML(s)+'</span></div>'+
+    todos+
+    '<div class="sect-label">Live activity</div><div class="log" data-log>'+log+'</div>'+
+    (showApproval?ap.box:'')+
+    '<div class="detail-actions">'+actions+'</div>';
+}
+
+function renderPanel(keepScroll){
+  const panel = $('#panel'); const r = state.route;
+  noteShown();
+  const mbFocus = state.mb.searchFocus, act = document.activeElement;
+  const pnFocus = act && act.hasAttribute && act.hasAttribute('data-mb-pname');
+  const oldBody = panel.querySelector('.p-body');
+  const scrollTop = keepScroll && oldBody ? oldBody.scrollTop : 0;
+  const waitingCount = state.sessions.filter(s=>s.status==='waiting').length;
+  const gearOn = r.view==='settings';
+  const theme = document.body.dataset.theme;
+  const head = '<div class="p-head"><span class="glyph">'+GLYPH+'</span><span class="p-title">KitCutBar<small>'+(state.settings.paused?'paused':'live')+'</small></span>'+
+    '<button class="iconbtn" data-action="theme" title="Toggle appearance" aria-label="Toggle light or dark appearance">'+(theme==='dark'?'☀️':'🌙')+'</button>'+
+    '<button class="iconbtn'+(state.settings.paused?' active':'')+'" data-action="pause" title="'+(state.settings.paused?'Resume monitoring':'Pause monitoring')+'">'+(state.settings.paused?'▶':'⏸')+'</button>'+
+    '<button class="iconbtn'+(gearOn?' active':'')+'" data-action="settings" title="Settings">⚙</button>'+
+    '<button class="iconbtn" data-action="close-panel" title="Close panel" aria-label="Close panel">✕</button></div>';
+  let tabs='', body='';
+  if(r.view==='settings'){ body = settingsView(); }
+  else if(r.view==='session'){
+    const s = state.sessions.find(x=>x.id===r.id);
+    body = s ? detailView(s) : '<div class="empty"><b>Session ended</b><p>It moved to History.</p><button class="btn ghost" data-action="tab" data-tab="history">Open History</button></div>';
+  } else {
+    tabs = '<div class="p-tabs">'+
+      '<button class="tab'+(r.view==='active'?' on':'')+'" data-action="tab" data-tab="active">Active <span class="count'+(waitingCount?' alert':'')+'">'+state.sessions.length+'</span></button>'+
+      '<button class="tab'+(r.view==='history'?' on':'')+'" data-action="tab" data-tab="history">History <span class="count">'+state.historyCount+'</span></button>'+
+      '<button class="tab'+(r.view==='menubar'?' on':'')+'" data-action="tab" data-tab="menubar">Menu bar <span class="count">'+(state.mb.data?state.mb.data.items.filter(i=>i.hidden).length:0)+'</span></button></div>';
+    body = r.view==='history' ? historyView() : r.view==='menubar' ? mbView() : activeView();
+  }
+  panel.innerHTML = head+tabs+'<div class="p-body">'+body+'</div>';
+  const newBody = panel.querySelector('.p-body'); if(keepScroll && newBody) newBody.scrollTop = scrollTop;
+  const logEl = panel.querySelector('[data-log]'); if(logEl) logEl.scrollTop = logEl.scrollHeight;
+  if(r.view==='menubar'){
+    const inp = panel.querySelector('.mb-search');
+    if(inp){
+      inp.value = state.mb.q||'';
+      if(mbFocus){
+        inp.focus();
+        const c = Math.min(state.mb.caret==null?inp.value.length:state.mb.caret, inp.value.length);
+        inp.setSelectionRange(c,c);
+      }
+    }
+    const pn = panel.querySelector('[data-mb-pname]'); if(pn){ pn.value = state.mb.pname||''; if(pnFocus) pn.focus(); }
+  }
+}
+
+function updateDynamic(){
+  const panel = $('#panel');
+  state.sessions.forEach(s=>{
+    const card = panel.querySelector('[data-card="'+s.id+'"]');
+    if(card){
+      const p = progressOf(s);
+      const fill = card.querySelector('.bar-fill:not(.indet)'); if(fill) fill.style.width = (s.status==='done'?100:p.pct)+'%';
+      const meta = card.querySelector('[data-meta]');
+      if(meta) meta.innerHTML = metaHTML(s);
+      const step = card.querySelector('[data-step]');
+      if(step && s.status==='working') step.textContent = s.step||'Thinking';
+    }
+  });
+  if(state.route.view==='session'){
+    const s = state.sessions.find(x=>x.id===state.route.id);
+    if(s){
+      const set=(sel,val)=>{ const el=panel.querySelector(sel); if(el) el.textContent=val; };
+      set('[data-elapsed]',fmtDur(s.elapsed)); set('[data-tokens]',fmtTok(s.tokens)); set('[data-files]',String(s.files||0));
+      const p=progressOf(s);
+      const fill=panel.querySelector('.bar-fill:not(.indet)'); if(fill) fill.style.width=(s.status==='done'?100:p.pct)+'%';
+      const meta=panel.querySelector('[data-meta]'); if(meta) meta.innerHTML = metaHTML(s);
+      const logEl = panel.querySelector('[data-log]');
+      const rendered = state.renderedLog[s.id]||0;
+      if(logEl && (s.log||[]).length > rendered){
+        s.log.slice(rendered).forEach(l=>{
+          const d=document.createElement('div');
+          d.innerHTML='<span class="t">'+esc(l.t)+'</span><span class="'+esc(l.kind)+'">'+esc(l.text)+'</span>';
+          logEl.appendChild(d);
+        });
+        state.renderedLog[s.id]=s.log.length; logEl.scrollTop=logEl.scrollHeight;
+      }
+      const boxes = panel.querySelectorAll('.todo');
+      if(boxes.length && s.todos){
+        s.todos.forEach((t,i)=>{ const b=boxes[i]; if(!b) return;
+          b.classList.toggle('done',t.done);
+          b.querySelector('.box').textContent = t.done?'✓':'';
+          const now = !t.done && s.todos.slice(0,i).every(x=>x.done) && s.status==='working';
+          b.classList.toggle('now',now);
+        });
+      }
+    }
+  }
+}
+
+function confetti(host){
+  const colors=['#FF6B57','#ff5c8a','#34D399','#FBBF24','#60A5FA','#845cff'];
+  for(let i=0;i<16;i++){
+    const c=document.createElement('i'); c.className='confetti';
+    c.style.background=colors[Math.floor(Math.random()*colors.length)];
+    c.style.setProperty('--dx',(Math.random()*220-110)+'px');
+    c.style.setProperty('--dy',(Math.random()*140-90)+'px');
+    c.style.setProperty('--rot',(Math.random()*520-260)+'deg');
+    host.appendChild(c); setTimeout(()=>c.remove(),1000);
+  }
+}
+let toastTimer=null;
+function toast(msg){
+  const t=$('#toast'); t.textContent=msg; t.classList.add('show');
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove('show'),2600);
+}
+
+function setRoute(view,id){ state.route = id?{view,id}:{view}; renderPanel(); }
+
+function openHistModal(h){
+  const root=$('#modal-root');
+  root.innerHTML='<div class="modal" role="dialog" aria-label="Run details">'+
+    '<div class="modal-head">'+tile(h.agent)+'<div class="grow"><div class="card-name">'+(AGENTS[h.agent]||{name:h.agent}).name+'</div>'+
+    '<div class="card-sub">'+esc(h.model)+' · '+esc(h.when)+'</div></div>'+chip(h.status)+
+    '<button class="iconbtn" data-mclose aria-label="Close">✕</button></div>'+
+    '<div class="modal-task">'+esc(h.task)+'</div>'+
+    '<div class="meta-grid">'+
+      '<div class="stat"><b>'+fmtDur(h.elapsed)+'</b><span>Duration</span></div>'+
+      '<div class="stat"><b>'+fmtTok(h.tokens)+'</b><span>Tokens</span></div>'+
+      '<div class="stat"><b>'+(h.files||0)+'</b><span>Files</span></div>'+
+      '<div class="stat"><b style="font-size:12px">'+esc(h.project)+'</b><span>Project</span></div>'+
+      '<div class="stat" style="grid-column:span 2"><b style="font-size:12px">'+esc(h.result||'—')+'</b><span>Outcome</span></div>'+
+    '</div>'+
+    '<div class="sect-label" style="margin-top:0">Transcript excerpt</div>'+
+    '<div class="transcript">'+esc(h.transcript||'—')+'</div>'+
+    '<div class="modal-actions">'+
+      '<button class="btn ghost" data-mcopy>Copy transcript</button>'+
+      '<button class="btn primary" data-mclose>Done</button>'+
+    '</div></div>';
+  openModal(root);
+  root.querySelectorAll('[data-mclose]').forEach(b=>b.onclick=closeModal);
+  root.querySelector('[data-mcopy]').onclick=async()=>{
+    try{ await navigator.clipboard.writeText(h.transcript||''); toast('Transcript copied ✓'); }
+    catch(e){ toast('Copy blocked — select the text manually'); }
+  };
+}
+// While an approval modal is open: returns false once its request is gone.
+let modalAlive = null;
+// Which approval ⌘↩/⌘⌫ may act on, and since when it has been visible.
+let keyApproval = null, keyBusy = false, shown = {id:null, at:0};
+// The request the keys act on, and since when it has been the one on screen: a queued
+// request only counts as seen once the one before it is gone.
+function noteShown(again){
+  const s = state.sessions.find(x=>(x.approvals||[]).length), id = s ? s.approvals[0].id : null;
+  if(again || id!==shown.id) shown = {id, at:Date.now()};
+}
+// While a dialog is open nothing behind it may take keys or focus.
+function openModal(root){
+  root.classList.add('open');
+  $('#panel').inert = true;
+  root.tabIndex = -1;
+  if(root.focus) root.focus();
+}
+function closeModal(){ modalAlive=null; keyApproval=null; $('#panel').inert = false; $('#modal-root').classList.remove('open'); $('#modal-root').innerHTML=''; }
+$('#modal-root').addEventListener('click',e=>{ if(e.target.id==='modal-root') closeModal(); });
+
+async function openApprovalModal(id){
+  let info;
+  try{ info = await invoke('get_approval', { id }); }
+  catch(e){ toast(String(e)); return; }
+  if(!info.supported){
+    toast('That prompt is no longer on screen');
+    clearRequest(s=>s.id===id);
+    return;
+  }
+  const root=$('#modal-root');
+  const target = info.terminal
+    ? 'Terminal.app · window '+esc(info.terminal.window_id)+' · tab '+info.terminal.tab_index+' ('+esc(info.terminal.tty)+')'
+    : 'No Terminal.app tab found — run this agent in Terminal.app to approve from here.';
+  const canSend = info.supported && state.settings.approvals;
+  root.innerHTML='<div class="modal" role="dialog" aria-label="Approval request">'+
+    '<div class="modal-head">'+tile(info.agent)+'<div class="grow"><div class="card-name">'+(AGENTS[info.agent]||{name:info.agent}).name+'</div>'+
+    '<div class="card-sub">'+esc(info.project)+' · needs your input</div></div>'+chip('waiting')+
+    '<button class="iconbtn" data-mclose aria-label="Close">✕</button></div>'+
+    '<div class="sect-label" style="margin-top:8px">What it\'s asking</div>'+
+    '<div class="transcript">'+esc(info.prompt||'(prompt not visible)')+'</div>'+
+    '<div class="sect-label">Where the answer goes</div>'+
+    '<div class="detail-path" style="margin:0 0 6px">'+target+'</div>'+
+    (canSend ? '<p style="font-size:11px;color:var(--ink2);line-height:1.5;margin-bottom:4px">Sending briefly focuses that Terminal tab, presses the answer key, then returns focus to your current app. The prompt is re-checked right before sending.</p>' : '')+
+    '<div class="modal-actions">'+
+      (canSend
+        ? '<button class="btn primary" data-msend="approve">Send ✓ Approve'+(state.settings.shortcuts?'<span class="kbd">⌘↩</span>':'')+'</button>'+
+          '<button class="btn ghost" data-msend="deny">Send ✕ Deny'+(state.settings.shortcuts?'<span class="kbd">⌘⌫</span>':'')+'</button>' : '')+
+      '<button class="btn ghost" data-mterminal>⌘ Open Terminal</button>'+
+      '<button class="btn ghost" data-mclose>Cancel</button>'+
+    '</div></div>';
+  openModal(root);
+  if(canSend) keyApproval = { kind:'send', id, at:Date.now() };
+  root.querySelectorAll('[data-mclose]').forEach(b=>b.onclick=closeModal);
+  const shown = info.prompt;
+  modalAlive = ()=>state.sessions.some(x=>x.id===id && x.status==='waiting');
+  root.querySelector('[data-mterminal]').onclick=async()=>{
+    const s=state.sessions.find(x=>x.id===id);
+    try{ s&&s.jump ? await invoke('jump_to_agent',{id}) : await invoke('open_terminal',{path:s?s.path:''}); }catch(e){ toast(String(e)); }
+  };
+  root.querySelectorAll('[data-msend]').forEach(b=>b.onclick=async()=>{
+    const approve = b.dataset.msend==='approve';
+    root.querySelectorAll('[data-msend]').forEach(x=>x.disabled=true); b.textContent='Sending…';
+    modalAlive=null;
+    try{
+      toast(await invoke('respond_approval', { id, approve, prompt: shown, tty: info.terminal ? info.terminal.tty : '' }));
+      clearRequest(s=>s.id===id);
+    }catch(e){ toast(String(e)); }
+    closeModal();
+  });
+}
+
+// Drop an answered request right away instead of waiting for the next update.
+function clearRequest(match){
+  state.sessions.forEach(s=>{
+    if(!match(s)) return;
+    s.pending_cmd=null; s.terminal=null;
+    if(!(s.approvals||[]).length) s.status='working';
+  });
+  lastSig = sigOf(state.sessions);
+  renderPanel(true);
+}
+async function answerHook(reqId, approve){
+  modalAlive=null; // our own answer also makes the request disappear
+  try{ toast(await invoke('answer_approval', { id:reqId, approve })); }
+  catch(e){ toast(String(e)); }
+  // Gone either way: an error means it was answered in the terminal first.
+  clearRequest(s=>{
+    const n=(s.approvals||[]).length;
+    s.approvals=(s.approvals||[]).filter(a=>a.id!==reqId);
+    return s.approvals.length!==n;
+  });
+}
+async function answerAlways(reqId){
+  modalAlive=null;
+  try{ toast(await invoke('approve_always', { id:reqId })); }
+  catch(e){ toast(String(e)); }
+  clearRequest(s=>{
+    const n=(s.approvals||[]).length;
+    s.approvals=(s.approvals||[]).filter(a=>a.id!==reqId);
+    return s.approvals.length!==n;
+  });
+}
+
+function openHookApprovalModal(sid, reqId){
+  const s = state.sessions.find(x=>x.id===sid);
+  const req = s && (s.approvals||[]).find(a=>a.id===reqId);
+  if(!req){ toast('Already answered in the terminal'); return; }
+  const detail = req.detail;
+  const root=$('#modal-root');
+  root.innerHTML='<div class="modal" role="dialog" aria-label="Approval request">'+
+    '<div class="modal-head">'+tile(s.agent)+'<div class="grow"><div class="card-name">'+esc(req.tool)+'</div>'+
+    '<div class="card-sub">'+esc(s.project)+' · needs your input</div></div>'+chip('waiting')+
+    '<button class="iconbtn" data-mclose aria-label="Close">✕</button></div>'+
+    '<div class="sect-label" style="margin-top:8px">What it\'s asking</div>'+
+    '<div class="transcript">'+esc(detail)+'</div>'+
+    '<p style="font-size:11px;color:var(--ink2);line-height:1.5;margin-top:8px">Allows this one action only.</p>'+
+    '<div class="modal-actions">'+
+      '<button class="btn primary" data-mapprove>Approve once'+(state.settings.shortcuts?'<span class="kbd">⌘↩</span>':'')+'</button>'+
+      (req.rule?'<button class="btn quiet" data-malways title="Allows exactly this command, in this folder, every time">Always allow this</button>':'')+
+      '<button class="btn ghost" data-mclose>Cancel</button>'+
+      (state.settings.shortcuts?'<span class="kbd" style="align-self:center">⌘⌫ deny</span>':'')+
+    '</div></div>';
+  openModal(root);
+  modalAlive = ()=>state.sessions.some(x=>x.id===sid && (x.approvals||[]).some(a=>a.id===reqId));
+  keyApproval = { kind:'hook', sid, reqId, at:Date.now() };
+  root.querySelectorAll('[data-mclose]').forEach(b=>b.onclick=closeModal);
+  root.querySelector('[data-mapprove]').onclick=async ev=>{
+    const b=ev.currentTarget; b.disabled=true; b.textContent='Sending…';
+    await answerHook(reqId, true);
+    closeModal();
+  };
+  const alwaysBtn = root.querySelector('[data-malways]');
+  if(alwaysBtn) alwaysBtn.onclick=async ev=>{
+    const b=ev.currentTarget;
+    root.querySelectorAll('[data-mapprove],[data-malways]').forEach(x=>x.disabled=true);
+    b.textContent='Sending…';
+    await answerAlways(reqId);
+    closeModal();
+  };
+}
+
+async function refreshHookStatus(){
+  try{ state.hook = await invoke('hook_status'); }catch(e){ return; }
+  if(state.route.view==='settings') renderPanel(true);
+}
+async function refreshQwenHook(){
+  try{ state.qwenHook = await invoke('qwen_hook_status'); }catch(e){ return; }
+  if(state.route.view==='settings') renderPanel(true);
+}
+async function refreshRules(){
+  try{ state.rules = await invoke('get_rules'); }catch(e){ return; }
+  if(state.route.view==='settings') renderPanel(true);
+}
+
+async function setSetting(key, value){
+  try{ state.settings = await invoke('set_setting', { key, value }); }
+  catch(e){ toast('Setting failed: '+e); }
+  renderPanel();
+}
+
+$('#panel').addEventListener('click',async e=>{
+  const el=e.target.closest('[data-action]'); if(!el) return;
+  const a=el.dataset.action, id=el.dataset.id;
+  if(a==='open-session'){ if(e.target.closest('button')) return; setRoute('session',id); }
+  else if(a==='terminal'){ e.stopPropagation();
+    try{ await invoke('open_terminal', {path: el.dataset.path||''}); }catch(err){ toast(String(err)); } }
+  else if(a==='jump'){ e.stopPropagation();
+    try{ await invoke('jump_to_agent', {id}); }catch(err){ toast(String(err)); } }
+  else if(a==='approval-always'){ e.stopPropagation();
+    el.disabled=true; el.textContent='Sending…';
+    await answerAlways(el.dataset.req); }
+  else if(a==='usage-toggle'){ toggleUsage(); }
+  else if(a==='usage-connect'){ e.stopPropagation();
+    try{ state.usage.list = await invoke('usage_connect', {enabled: el.dataset.on==='1'}); renderPanel(true); }
+    catch(err){ toast(String(err)); } }
+  else if(a==='hist-mode'){ state.histMode=el.dataset.mode; renderPanel();
+    if(state.histMode==='today') loadDaily(); }
+  else if(a==='rule-remove'){
+    try{ state.rules = await invoke('remove_rule', {id}); }catch(err){ toast(String(err)); }
+    renderPanel(true); }
+  else if(a==='finder'){ e.stopPropagation();
+    try{ await invoke('open_finder', {path: el.dataset.path||''}); }catch(err){ toast(String(err)); } }
+  else if(a==='back'){ setRoute('active'); }
+  else if(a==='tab'){ const t=el.dataset.tab; setRoute(t);
+    if(t==='history'){ state.history = await invoke('get_history'); renderPanel(); if(state.histMode==='today') loadDaily(); }
+    else if(t==='menubar') state.mb.loaded ? mbReload() : mbLoad();
+    else if(t==='active') refreshUsage(); }
+  else if(a==='settings'){ setRoute('settings'); refreshHookStatus(); refreshQwenHook(); refreshRules(); }
+  else if(a==='close-panel'){ invoke('hide_panel'); }
+  else if(a==='pause'){ await setSetting('paused', !state.settings.paused); toast(state.settings.paused?'Monitoring paused':'Monitoring resumed'); }
+  else if(a==='theme'){ const th = document.body.dataset.theme==='dark'?'light':'dark';
+    document.body.dataset.theme=th; try{localStorage.setItem('kitcutbar-theme',th);}catch(err){} renderPanel(); }
+  else if(a==='hist-open'){ const h=state.history.find(x=>x.id===id); if(h) openHistModal(h); }
+  else if(a==='approval'){ e.stopPropagation();
+    if(el.dataset.req){
+      if(el.dataset.intent==='deny') answerHook(el.dataset.req, false);
+      else openHookApprovalModal(id, el.dataset.req);
+    } else openApprovalModal(id); }
+  else if(a==='mb-allow'){ mbCall('menubar_allow'); }
+  else if(a==='mb-recheck'){ mbCall('menubar_state'); }
+  else if(a==='mb-enable'){ mbCall('menubar_enable', {enabled: el.dataset.on==='1'}); }
+  else if(a==='mb-reveal'){ mbCall('menubar_reveal', {revealed: el.dataset.on==='1'}); }
+  else if(a==='mb-move'){ mbCall('menubar_move', {id, hide: el.dataset.hide==='1'}, id); }
+  else if(a==='mb-open'){ mbCall('menubar_open', {id}); }
+  else if(a==='mb-profile-apply'){ mbCall('menubar_profile_apply', {name: el.dataset.name}, 'p:'+el.dataset.name); }
+  else if(a==='mb-profile-delete'){ mbCall('menubar_profile_delete', {name: el.dataset.name}, 'del:'+el.dataset.name); }
+  else if(a==='mb-profile-save'){
+    const name=(state.mb.pname||'').trim();
+    if(!name){ toast('Name the profile first'); return; }
+    mbCall('menubar_profile_save', {name}, 'save'); }
+  else if(a==='menubar-mode'){ await setSetting('menubar', el.dataset.mode); }
+  else if(a==='custom-agent'){ toast('Custom log-file adapters are planned for v1.1'); }
+});
+$('#panel').addEventListener('keydown',e=>{
+  if(e.key==='Enter' && e.target.classList.contains('mb-search')){
+    e.preventDefault();
+    const q=(state.mb.q||'').trim().toLowerCase(), d=state.mb.data;
+    if(q && d && d.items){
+      const list=d.items.filter(i=>i.hidden).concat(d.items.filter(i=>!i.hidden));
+      const it=list.find(i=>(i.name||'').toLowerCase().includes(q));
+      if(it) mbCall('menubar_open', {id:it.id});
+    }
+    return;
+  }
+  if(e.key==='Enter' && !e.metaKey){ const el=e.target.closest('[data-action="open-session"],[data-action="hist-open"],[data-action="usage-toggle"]');
+    if(el){ e.preventDefault(); const id=el.dataset.id;
+      if(el.dataset.action==='hist-open'){ const h=state.history.find(x=>x.id===id); if(h) openHistModal(h); }
+      else if(el.dataset.action==='usage-toggle') toggleUsage();
+      else setRoute('session',id); } }
+});
+$('#panel').addEventListener('input',e=>{
+  const el=e.target;
+  if(el.classList.contains('mb-search')){ state.mb.q=el.value; state.mb.caret=el.selectionStart; renderPanel(true); }
+  else if(el.hasAttribute('data-mb-pname')){ state.mb.pname=el.value; }
+});
+$('#panel').addEventListener('keyup',e=>{
+  if(e.target.classList.contains('mb-search')) state.mb.caret=e.target.selectionStart;
+});
+$('#panel').addEventListener('click',e=>{
+  if(e.target.classList.contains('mb-search')) state.mb.caret=e.target.selectionStart;
+},true);
+$('#panel').addEventListener('focusin',e=>{
+  if(e.target.classList.contains('mb-search')) state.mb.searchFocus=true;
+});
+$('#panel').addEventListener('focusout',e=>{
+  if(e.target.classList.contains('mb-search')) state.mb.searchFocus=false;
+});
+$('#panel').addEventListener('change',async e=>{
+  const el=e.target;
+  if(el.hasAttribute('data-hook')){
+    try{ state.hook = await invoke('set_hook', {enabled: el.checked}); }
+    catch(err){ toast(String(err)); el.checked = state.hook.installed; return; }
+    renderPanel(true);
+    return;
+  }
+  if(el.hasAttribute('data-qwen-hook')){
+    try{ state.qwenHook = await invoke('set_qwen_hook', {enabled: el.checked}); }
+    catch(err){ toast(String(err)); el.checked = state.qwenHook.installed; return; }
+    renderPanel(true);
+    return;
+  }
+  if(el.dataset.watch){ mbCall('menubar_watch', {id: el.dataset.watch, watched: el.checked}); return; }
+  if(el.dataset.key){
+    const k=el.dataset.key;
+    if(k==='poll' || k==='stuckMinutes') await setSetting(k, parseInt(el.value,10));
+    else await setSetting(k, el.checked);
+  } else if(el.dataset.agent){
+    await setSetting('agents.'+el.dataset.agent, el.checked);
+    const box=el.nextElementSibling; if(box) box.textContent=el.checked?'✓':'';
+    toast(AGENTS[el.dataset.agent].name+(el.checked?' monitored':' unmonitored'));
+  }
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){
+    if($('#modal-root').classList.contains('open')) closeModal();
+    else if(invoke) invoke('hide_panel');
+  }
+  else if(e.key==='/' && !e.metaKey && !e.ctrlKey && state.route.view==='menubar' &&
+    !$('#modal-root').classList.contains('open') && !e.target.closest('input,textarea,select')){
+    const inp=$('#panel .mb-search');
+    if(inp){ e.preventDefault(); inp.focus(); const n=inp.value.length; inp.setSelectionRange(n,n); state.mb.caret=n; }
+  }
+});
+// ⌘↩ / ⌘⌫ act only on the approval the user can actually see right now.
+document.addEventListener('keydown',async e=>{
+  if(!invoke || !e.metaKey || e.repeat || !state.settings.shortcuts) return;
+  const approve = e.key==='Enter' ? true : e.key==='Backspace' ? false : null;
+  if(approve===null || keyBusy) return;
+  if(e.target.closest('input,textarea,select,[contenteditable]')) return;
+  if($('#modal-root').classList.contains('open')){
+    if(!keyApproval) return;
+    const root=$('#modal-root');
+    if(keyApproval.kind==='hook'){
+      const reqId=keyApproval.reqId;
+      if(Date.now()-keyApproval.at<700) return;
+      const s=state.sessions.find(x=>x.id===keyApproval.sid);
+      const req=s&&(s.approvals||[]).find(a=>a.id===reqId);
+      if(!req) return;
+      if(approve){
+        if(req.truncated) return;
+        const b=root.querySelector('[data-mapprove]'); if(!b||b.disabled) return;
+        e.preventDefault(); b.click();
+      } else {
+        e.preventDefault(); keyBusy=true;
+        try{ await answerHook(reqId,false); }finally{ keyBusy=false; }
+        closeModal();
+      }
+    } else {
+      if(Date.now()-keyApproval.at<700) return;
+      const b=root.querySelector('[data-msend="'+(approve?'approve':'deny')+'"]');
+      if(!b||b.disabled) return;
+      e.preventDefault(); b.click();
+    }
+    return;
+  }
+  if(state.route.view!=='active') return;
+  const s=state.sessions.find(x=>(x.approvals||[]).length);
+  if(!s) return;
+  const req=s.approvals[0];
+  if(approve && req.truncated) return;
+  if(shown.id!==req.id || Date.now()-shown.at<700) return;
+  const body=$('#panel .p-body');
+  const btn=body&&body.querySelector('[data-card="'+s.id+'"] [data-action="approval"]');
+  if(!btn || btn.disabled) return;
+  const br=body.getBoundingClientRect(), r=btn.getBoundingClientRect();
+  if(r.top>=br.bottom || r.bottom<=br.top) return;
+  e.preventDefault();
+  if(approve){ btn.click(); return; } // the same review dialog as a click
+  keyBusy=true;
+  try{ await answerHook(req.id, false); }finally{ keyBusy=false; }
+});
+
+async function refreshHistoryIfNeeded(count){
+  if(count !== state.history.length || state.route.view==='history'){
+    try{ state.history = await invoke('get_history'); }catch(e){}
+    state.historyCount = state.history.length;
+    if(state.route.view==='history'){ renderPanel(); if(state.histMode==='today') loadDaily(); }
+  }
+}
+
+async function boot(){
+  if(!invoke){
+    $('#panel').innerHTML = '<div class="empty" style="padding-top:60px"><b>KitCutBar</b><p>This UI runs inside the app.<br>Start it with <code>npx tauri dev</code>.</p></div>';
+    return;
+  }
+  try{ const th=localStorage.getItem('kitcutbar-theme'); if(th==='dark'||th==='light') document.body.dataset.theme=th; }catch(e){}
+  try{
+    state.settings = await invoke('get_settings');
+    state.sessions = await invoke('get_sessions');
+    state.history = await invoke('get_history');
+    state.historyCount = state.history.length;
+    state.hook = await invoke('hook_status');
+    state.qwenHook = await invoke('qwen_hook_status');
+    state.rules = await invoke('get_rules');
+  }catch(e){ toast('Backend not ready: '+e); }
+  try{ state.usage.open = localStorage.getItem('kitcutbar-usage-open')==='1'; }catch(e){}
+  lastSig = sigOf(state.sessions);
+  prevStatuses = Object.fromEntries(state.sessions.map(s=>[s.id,s.status]));
+  renderPanel();
+  refreshUsage();
+  window.addEventListener('focus',()=>{ noteShown(true); refreshUsage(); });
+  setInterval(()=>{ if(document.visibilityState==='visible') refreshUsage(); },60000);
+  await listen('state://updated', async e=>{
+    const p = e.payload;
+    state.sessions = p.sessions;
+    if(modalAlive && !modalAlive()){ closeModal(); toast('Already answered in the terminal'); }
+    const sig = sigOf(p.sessions);
+    const newlyDone = p.sessions.filter(s=>s.status==='done' && prevStatuses[s.id] && prevStatuses[s.id]!=='done');
+    prevStatuses = Object.fromEntries(p.sessions.map(s=>[s.id,s.status]));
+    if(sig !== lastSig){
+      lastSig = sig;
+      renderPanel(true);
+      newlyDone.forEach(s=>{ const el=$('#panel').querySelector('[data-card="'+s.id+'"]'); if(el) confetti(el); });
+    } else {
+      updateDynamic();
+    }
+    await refreshHistoryIfNeeded(p.history_count);
+    const small = $('#panel .p-title small'); if(small) small.textContent = state.settings.paused?'paused':'live';
+  });
+  await listen('menubar://changed', ()=>{ if(state.route.view==='menubar' && !state.mb.busy) mbReload(); });
+}
+boot();
+</script>
+</body>
+</html>

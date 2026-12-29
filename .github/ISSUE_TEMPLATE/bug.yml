@@ -1,0 +1,29 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please remove private code, prompts and project names from logs and screenshots.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations: { required: true }
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options: [Claude Code, Codex CLI, Gemini CLI, Qwen Code, Not related to an agent]
+    validations: { required: true }
+  - type: input
+    id: where
+    attributes:
+      label: Versions
+      description: KitCutBar, macOS, the agent, and the terminal or IDE it runs in
+    validations: { required: true }

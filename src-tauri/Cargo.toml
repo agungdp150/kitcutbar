@@ -1,0 +1,35 @@
+[package]
+name = "kitcutbar"
+version = "0.1.0"
+description = "KitCutBar — macOS menu bar monitor for AI coding agents"
+authors = ["agungdp150"]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/agungdp150/kitcutbar"
+readme = "../README.md"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png", "macos-private-api"] }
+tauri-plugin-notification = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+block2 = "0.6"
+rusqlite = { version = "0.32", features = ["bundled"] }
+dirs = "5"
+chrono = "0.4"
+base64 = "0.23"
+tauri-plugin-global-shortcut = "2"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
