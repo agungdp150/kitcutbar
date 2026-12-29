@@ -13,7 +13,10 @@ struct Proc {
 
 fn processes() -> HashMap<u32, Proc> {
     let out = Command::new("ps").args(["-axo", "pid=,ppid=,tty=,command="]).output();
-    parse(&out.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+    match out {
+        Ok(o) if o.status.success() => parse(&String::from_utf8_lossy(&o.stdout)),
+        _ => HashMap::new(),
+    }
 }
 
 fn parse(ps: &str) -> HashMap<u32, Proc> {
@@ -73,6 +76,10 @@ pub fn place(pid: u32) -> Option<Place> {
 impl Place {
     fn is_terminal(&self) -> bool {
         self.app.ends_with("/Terminal.app")
+    }
+
+    pub fn terminal_in_front(&self) -> bool {
+        self.is_terminal() && terminal::is_real_tty(&self.tty) && self.in_front()
     }
 
     /// Whether the user is looking at it right now.

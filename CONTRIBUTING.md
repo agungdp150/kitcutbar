@@ -25,7 +25,7 @@ GitHub runs the same tests and a full build.
 ## Ground rules
 
 - **When unsure, do nothing.** If KitCutBar can't tell which tab or agent a request belongs to, it must not send an answer.
-- **Approvals show everything.** Never offer Approve for a command that is cut off.
+- **Approvals show everything.** Never offer Approve for a command that is cut off, or in a notification that can't show all of it.
 - **Keep `rules.rs` narrow.** A new "Always allow" command needs a test for what it accepts and what it refuses.
 - **Ask before changing another tool's files.** Such changes are opt-in, backed up and reversible.
 - **Escape everything** that comes from a session file before it reaches the panel.

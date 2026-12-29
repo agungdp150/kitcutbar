@@ -46,6 +46,9 @@ pub struct Approval {
     pub detail: String,
     /// The detail was cut, so it must not be approved from the panel.
     pub truncated: bool,
+    // Escaping hidden characters makes the text safe to display, but it still needs review.
+    #[serde(skip)]
+    pub escaped: bool,
     /// The command an "Always allow" rule would cover, if one is possible.
     #[serde(default)]
     pub rule: Option<String>,
@@ -55,6 +58,7 @@ pub struct Approval {
 pub struct Request {
     pub agent: String,
     pub session_id: String,
+    pub pid: Option<u32>,
     pub cwd: String,
     pub approval: Approval,
 }
@@ -306,6 +310,7 @@ fn parse(v: &Value) -> Option<Request> {
         return None;
     }
     let input = v.get("tool_input").unwrap_or(&Value::Null);
+    let escaped = input_has_hidden_chars(input) || tool.chars().any(hidden);
     let (detail, truncated) = describe(&tool, input);
     let cwd = text("cwd").unwrap_or_default();
     let rule = rules::eligible(&tool, input, &cwd);
@@ -313,8 +318,9 @@ fn parse(v: &Value) -> Option<Request> {
     Some(Request {
         agent: agent.into(),
         session_id: text("session_id")?,
+        pid: v["agent_pid"].as_u64().and_then(|p| p.try_into().ok()),
         cwd,
-        approval: Approval { id: String::new(), tool: visible(tool_label(&tool)), detail, truncated, rule },
+        approval: Approval { id: String::new(), tool: visible(tool_label(&tool)), detail, truncated, escaped, rule },
     })
 }
 
@@ -367,16 +373,27 @@ fn prefix_lines(prefix: &str, s: &str) -> String {
     s.split('\n').map(|l| format!("{prefix}{l}")).collect::<Vec<_>>().join("\n")
 }
 
-/// Escape characters that could make a command look different from what will run
-/// (control codes, zero-width and text-direction marks).
+fn input_has_hidden_chars(input: &Value) -> bool {
+    match input {
+        Value::String(s) => s.chars().any(hidden),
+        Value::Array(a) => a.iter().any(input_has_hidden_chars),
+        Value::Object(o) => o.iter().any(|(k, v)| k.chars().any(hidden) || input_has_hidden_chars(v)),
+        _ => false,
+    }
+}
+
+pub fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n')
+        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Escape characters that could make a command look different from what will run.
 fn visible(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        let hidden = (c.is_control() && c != '\n' && c != '\t')
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{e0000}'..='\u{e007f}');
-        if hidden {
+        if hidden(c) && c != '\t' {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -391,10 +408,10 @@ pub fn run_hook() {
     if std::io::stdin().take(MAX_REQUEST).read_to_string(&mut input).is_err() {
         return;
     }
-    // `--permission-hook qwen`; Claude's hook has no agent name.
-    if std::env::args().nth(2).as_deref() == Some("qwen") {
-        let Ok(mut v) = serde_json::from_str::<Value>(&input) else { return };
-        v["agent"] = "qwen".into();
+    if let Ok(mut v @ Value::Object(_)) = serde_json::from_str(&input) {
+        if std::env::args().nth(2).as_deref() == Some("qwen") {
+            v["agent"] = "qwen".into();
+        }
         v["agent_pid"] = std::os::unix::process::parent_id().into();
         input = v.to_string();
     }
@@ -502,6 +519,21 @@ mod tests {
         broker.answer(&l[0].approval.id, false).unwrap();
         assert!(a.join().unwrap().unwrap().contains(r#""behavior":"deny""#));
         assert!(broker.answer(&l[0].approval.id, true).is_err());
+    }
+
+    #[test]
+    fn stale_answer_leaves_the_new_request_pending() {
+        let (broker, path) = serve("stale", true);
+        let a = ask_in_thread(&path, "one");
+        let old = wait_for(&broker, 1)[0].approval.id.clone();
+        broker.answer(&old, false).unwrap();
+        assert!(a.join().unwrap().unwrap().contains("deny"));
+        let b = ask_in_thread(&path, "two");
+        let new = wait_for(&broker, 1)[0].approval.id.clone();
+        assert!(broker.answer(&old, true).is_err());
+        assert_eq!(broker.list()[0].approval.id, new);
+        broker.answer(&new, false).unwrap();
+        assert!(b.join().unwrap().unwrap().contains("deny"));
     }
 
     #[test]

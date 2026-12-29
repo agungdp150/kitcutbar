@@ -1,6 +1,7 @@
 use crate::adapters;
 use crate::db::Db;
 use crate::hooks::{Broker, Gate, Request};
+use crate::notify::Notifier;
 use crate::rules::Rules;
 use crate::tray::{self, Dot};
 use crate::{inbox, jump, summary};
@@ -11,7 +12,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use tauri_plugin_notification::NotificationExt;
 
 pub struct Engine {
     pub sessions: Vec<Session>,
@@ -97,10 +97,11 @@ pub fn start(app: AppHandle, data_dir: PathBuf, rules: Rules) -> (Shared, Broker
     }
     let e2 = shared.clone();
     let b2 = broker.clone();
+    let mut notifier = Notifier::start(app.clone(), shared.clone(), broker.clone());
     // A single publisher keeps tray and panel updates in order while scans block.
     std::thread::spawn(move || {
         for scan in woken {
-            publish(&app, &e2, &b2, scan);
+            publish(&app, &e2, &b2, &mut notifier, scan);
         }
     });
     let scanner = shared.clone();
@@ -113,59 +114,6 @@ pub fn start(app: AppHandle, data_dir: PathBuf, rules: Rules) -> (Shared, Broker
         std::thread::sleep(Duration::from_secs(settings.poll.clamp(1, 10)));
     });
     (shared, broker)
-}
-
-fn notify(app: &AppHandle, settings: &Settings, s: &Session, kind: &str) {
-    let gate = match kind {
-        "done" => settings.notify_done,
-        "error" | "ended" => settings.notify_error,
-        "waiting" => settings.notify_input,
-        "stuck" => settings.notify_stuck,
-        _ => false,
-    };
-    if !gate {
-        return;
-    }
-    let name = agent_name(&s.agent);
-    let (title, body) = match kind {
-        "done" => (
-            format!("{} finished 🎉", name),
-            format!("{} · {} · {}", s.project, s.task, fmt_dur(s.elapsed)),
-        ),
-        "ended" => (
-            format!("{} closed before reporting a result", name),
-            format!("{} · {}", s.project, s.task),
-        ),
-        "error" => (
-            format!("{} hit an error", name),
-            format!("{} · check the session log", s.project),
-        ),
-        "stuck" => (
-            format!("{} may be stuck", name),
-            format!("{} · no progress for {} minutes", s.project, s.quiet_for / 60),
-        ),
-        _ => (
-            format!("{} needs your input", name),
-            format!(
-                "{} · {}",
-                s.project,
-                match (s.approvals.last(), &s.pending_cmd) {
-                    (Some(a), _) => adapters::short(&format!("{}: {}", a.tool, a.detail), 200),
-                    (None, Some(p)) => adapters::short(p, 200),
-                    _ => "answer it in the terminal".into(),
-                }
-            ),
-        ),
-    };
-    send_notification(app, settings, title, body);
-}
-
-fn send_notification(app: &AppHandle, settings: &Settings, title: String, body: String) {
-    let mut b = app.notification().builder().title(title).body(body);
-    if settings.sound {
-        b = b.sound("default");
-    }
-    let _ = b.show();
 }
 
 /// How long an agent without a terminal may be silent before it counts as gone.
@@ -257,6 +205,7 @@ fn attach_approvals(candidates: &mut Vec<Session>, requests: Vec<Request>) {
         let c = &mut candidates[i];
         c.status = "waiting".into();
         c.stuck = false;
+        c.pid = c.pid.or(r.pid);
         c.approvals.push(r.approval);
     }
 }
@@ -512,7 +461,7 @@ fn record_scan(eng: &mut Engine, mut candidates: Vec<Session>, now: u64, to_noti
     eng.sessions = candidates;
 }
 
-fn publish(app: &AppHandle, shared: &Shared, broker: &Broker, scan: Option<Vec<Session>>) {
+fn publish(app: &AppHandle, shared: &Shared, broker: &Broker, notifier: &mut Notifier, scan: Option<Vec<Session>>) {
     let mut eng = shared.lock().unwrap();
     // Read the broker at commit time, even for a scan started before this request.
     let (to_notify, conflicts) = reconcile(&mut eng, scan, broker.list(), adapters::now_epoch());
@@ -561,14 +510,7 @@ fn publish(app: &AppHandle, shared: &Shared, broker: &Broker, scan: Option<Vec<S
     drop(eng);
 
     let _ = app.emit("state://updated", &payload);
-    if settings.notify_conflict {
-        for detail in conflicts {
-            send_notification(app, &settings, "Same file edited".into(), detail);
-        }
-    }
-    for (s, kind) in &to_notify {
-        notify(app, &settings, s, kind);
-    }
+    notifier.update(&payload, &settings, to_notify, conflicts);
 
     #[cfg(debug_assertions)]
     eprintln!(
@@ -691,10 +633,10 @@ mod tests {
         let mut eng = engine();
         let scan = vec![session("claude", "a", "working", 1)];
         let r = Request {
-            agent: "claude".into(), session_id: "a".into(), cwd: "/w".into(),
+            agent: "claude".into(), session_id: "a".into(), pid: None, cwd: "/w".into(),
             approval: crate::hooks::Approval {
                 id: "one".into(), tool: "Read".into(), detail: "notes".into(),
-                truncated: false, rule: None,
+                truncated: false, escaped: false, rule: None,
             },
         };
         assert_eq!(reconcile(&mut eng, None, vec![r.clone()], 10).0.len(), 1);

@@ -172,7 +172,7 @@ pub fn select_tab(tty: &str) -> Result<(), String> {
     }
 }
 
-fn is_real_tty(tty: &str) -> bool {
+pub fn is_real_tty(tty: &str) -> bool {
     tty.strip_prefix("ttys")
         .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
 }
@@ -251,8 +251,8 @@ fn parse_lsof_cwds(output: &str) -> HashMap<u32, String> {
 /// Running agent CLIs with a controlling terminal: one ps, then one lsof.
 pub fn agent_procs() -> Vec<AgentProc> {
     let ps = match Command::new("ps").args(["-axo", "pid=,tty=,command="]).output() {
-        Ok(o) => o.stdout,
-        Err(_) => return vec![],
+        Ok(o) if o.status.success() => o.stdout,
+        _ => return vec![],
     };
     let candidates = parse_ps_agents(&String::from_utf8_lossy(&ps));
     if candidates.is_empty() {

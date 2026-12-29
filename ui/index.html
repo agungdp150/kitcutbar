@@ -89,6 +89,12 @@
   .card:hover { transform:translateY(-1px); box-shadow:0 6px 18px rgba(43,33,64,.14); border-color:rgba(255,92,138,.45); }
   .card.done { border-color:rgba(22,163,74,.4); }
   .card.idle { opacity:.82; }
+  .idle-row { display:flex; align-items:center; gap:8px; padding:4px 6px; border-radius:9px; cursor:pointer; }
+  .idle-row:hover { background:var(--track); }
+  .idle-row .iconbtn { width:24px; height:24px; flex:none; }
+  .idle-proj { font-size:12px; flex:none; max-width:112px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .idle-task { flex:1; min-width:0; font-size:11.5px; color:var(--ink2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .idle-when { flex:none; font-size:10.5px; color:var(--ink3); white-space:nowrap; font-variant-numeric:tabular-nums; }
   .card.waiting { border-color:rgba(217,119,6,.45); }
   .card.error { border-color:rgba(220,38,38,.4); }
   .card-top { display:flex; align-items:center; gap:9px; }
@@ -237,9 +243,8 @@
   .usage-head { display:flex; align-items:center; gap:8px; cursor:pointer; min-height:22px; }
   .usage-caret { color:var(--ink3); font-size:11px; flex:none; }
   .usage-title { font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.07em; color:var(--ink3); }
-  .usage-row { display:flex; gap:14px; flex:1; min-width:0; overflow-x:auto; scrollbar-width:none; }
-  .usage-row::-webkit-scrollbar { display:none; }
-  .usage-mini { flex:none; }
+  .usage-row { display:flex; gap:10px; flex:1; min-width:0; align-items:flex-start; }
+  .usage-mini { flex:1 1 0; min-width:0; }
   .usage-mini span { font-size:10.5px; font-weight:600; color:var(--ink2); white-space:nowrap; font-variant-numeric:tabular-nums; }
   .usage-bar { height:4px; border-radius:2px; background:var(--track); overflow:hidden; margin-top:3px; }
   .usage-bar i { display:block; height:100%; border-radius:2px; background:var(--accent2); transition:width .6s cubic-bezier(.3,.8,.3,1); }
@@ -338,6 +343,8 @@ const AGENTS = {
 };
 const GLYPH = '<svg viewBox="0 0 24 24"><defs><linearGradient id="kcbg" x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse"><stop stop-color="#c2410c"/><stop offset=".52" stop-color="#d6336c"/><stop offset="1" stop-color="#6d3ff0"/></linearGradient></defs><rect x="1" y="1" width="22" height="22" rx="6.5" fill="url(#kcbg)"/><path d="M6.2 11 L7 4.8 L11.2 8.4 Z" fill="#fff"/><path d="M17.8 11 L17 4.8 L12.8 8.4 Z" fill="#fff"/><path d="M7.5 9 L7.9 6.7 L9.5 8.1 Z" fill="#ffb3c7"/><path d="M16.5 9 L16.1 6.7 L14.5 8.1 Z" fill="#ffb3c7"/><circle cx="12" cy="13.6" r="6.6" fill="#fff"/><circle cx="7.7" cy="15.5" r="1.15" fill="#ffc9da"/><circle cx="16.3" cy="15.5" r="1.15" fill="#ffc9da"/><circle cx="9.7" cy="12.9" r="1.25" fill="#2b2140"/><circle cx="14.3" cy="12.9" r="1.25" fill="#2b2140"/><circle cx="10.1" cy="12.5" r=".42" fill="#fff"/><circle cx="14.7" cy="12.5" r=".42" fill="#fff"/><path d="M11.4 14.9 h1.2 l-.6 .8 Z" fill="#ff5c8a"/><path d="M10.5 16.1 q.75 .8 1.5 0 q.75 .8 1.5 0" stroke="#2b2140" stroke-width=".7" fill="none" stroke-linecap="round"/><path d="M6 13.2 l2.3 .4 M6.2 15.4 l2.2 -.3 M18 13.2 l-2.3 .4 M17.8 15.4 l-2.2 -.3" stroke="#2b2140" stroke-width=".55" opacity=".5" stroke-linecap="round"/></svg>';
 
+const JUMP_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 9l3 3-3 3M13 15h4"/></svg>';
+
 const $ = s => document.querySelector(s);
 const esc = s => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 function fmtDur(sec){ sec=Math.round(sec||0); if(sec<60) return sec+'s'; const m=Math.floor(sec/60), s=sec%60;
@@ -414,7 +421,7 @@ function approvalParts(s, sm, kbd){
   const btns = can
     ? '<button class="btn primary'+sz+'" data-action="approval" data-id="'+esc(s.id)+'"'+reqAttr+' data-intent="approve"'+(req&&req.truncated?' disabled':'')+'>✓ Approve'+(kbd?'<span class="kbd">⌘↩</span>':'')+'</button>'+
       '<button class="btn ghost'+sz+'" data-action="approval" data-id="'+esc(s.id)+'"'+reqAttr+' data-intent="deny">✕ Deny'+(kbd?'<span class="kbd">⌘⌫</span>':'')+'</button>'+
-      (req&&req.rule ? '<button class="btn quiet'+sz+'" data-action="approval-always" data-req="'+esc(req.id)+'" title="Allows exactly this command, in this folder, every time">Always allow this</button>' : '')
+      (req&&req.rule ? '<button class="btn quiet'+sz+'" data-action="approval-always" data-req="'+esc(req.id)+'" title="Allows exactly this command, in this folder, every time"'+(sm?' aria-label="Always allow this — allows exactly this command, in this folder, every time"':'')+'>'+(sm?'Always':'Always allow this')+'</button>' : '')
     : '';
   return {box, btns};
 }
@@ -443,29 +450,34 @@ function stepTextOf(s){
   if(s.status==='ended') return 'Closed before reporting a result';
   return 'Stopped with errors';
 }
+function jumpBtn(s){
+  return s.jump ? '<button class="iconbtn" data-action="jump" data-id="'+esc(s.id)+'" title="Go to terminal" aria-label="Go to terminal">'+JUMP_SVG+'</button>' : '';
+}
 function cardHTML(s){
   const stepTxt = stepTextOf(s);
   const kbd = state.settings.shortcuts && s.id===(state.sessions.find(x=>(x.approvals||[]).length)||{}).id;
-  const termBtn = s.jump
-    ? '<button class="btn ghost sm" data-action="jump" data-id="'+esc(s.id)+'">Go to terminal</button>'
-    : '<button class="btn ghost sm" data-action="terminal" data-path="'+esc(s.path)+'">⌘ Terminal</button>';
   let extra='';
   if(s.status==='waiting' || (s.approvals||[]).length){
     const ap = approvalParts(s, true, kbd);
+    const termBtn = s.jump ? '' : '<button class="btn ghost sm" data-action="terminal" data-path="'+esc(s.path)+'">⌘ Terminal</button>';
     extra = ap.box+'<div class="cmd-actions">'+ap.btns+termBtn+'</div>';
-  } else if(s.jump){
-    extra = '<div class="cmd-actions">'+termBtn+'</div>';
   }
   const stuckMin = Math.floor((s.quiet_for||0)/60);
   const stuckLine = s.stuck ? '<div class="stuck-line">⚠ No progress for '+(stuckMin<1?'<1':stuckMin)+'m</div>' : '';
   return '<div class="card '+s.status+'" data-card="'+esc(s.id)+'" data-action="open-session" data-id="'+esc(s.id)+'" role="button" tabindex="0">'+
     '<div class="card-top">'+tile(s.agent)+
       '<div class="card-id"><div class="card-name">'+(AGENTS[s.agent]||{name:s.agent}).name+'</div>'+
-      '<div class="card-sub">'+esc(s.project)+' · '+esc(s.model)+'</div></div>'+chip(s.status)+'</div>'+
+      '<div class="card-sub">'+esc(s.project)+' · '+esc(s.model)+'</div></div>'+chip(s.status)+jumpBtn(s)+'</div>'+
     '<div class="card-task">'+esc(s.task)+'</div>'+
     '<div class="progress-row">'+barHTML(s)+'<span class="progress-meta" data-meta>'+metaHTML(s)+'</span></div>'+
     '<div class="card-step"><span class="caret">▸</span><span data-step>'+stepTxt+'</span>'+(s.status==='working'?'<span class="dots" style="'+inPhase()+'"></span>':'')+'</div>'+
     stuckLine+extra+'</div>';
+}
+
+function idleRow(s){
+  return '<div class="idle-row" data-card="'+esc(s.id)+'" data-action="open-session" data-id="'+esc(s.id)+'" role="button" tabindex="0">'+
+    tile(s.agent,true)+'<b class="idle-proj">'+esc(s.project)+'</b><span class="idle-task">'+esc(s.task)+'</span>'+
+    '<span class="idle-when" data-idle-when>ran '+fmtHM(s.elapsed)+'</span>'+jumpBtn(s)+'</div>';
 }
 
 function usageView(){
@@ -479,12 +491,15 @@ function usageView(){
   const leftOf = w=>Math.max(0, Math.round(100-(w.used_percent||0)));
   let inner;
   if(!open){
+    // Short items share the width equally so three agents always fit; the full text lives in the title.
+    const left = list.length<=3 ? ' left' : '';
     inner = '<div class="usage-row">'+list.map(a=>{
       const w = (a.windows||[]).reduce((m,x)=>!m||(x.used_percent||0)>(m.used_percent||0)?x:m, null);
-      const txt = w
-        ? short(a)+' '+leftOf(w)+'% left · '+resetLabel(w.resets_at)
-        : short(a)+' '+fmtBig(a.tokens_today)+' tokens';
-      return '<div class="usage-mini"><span>'+txt+'</span>'+
+      const txt = w ? short(a)+' '+leftOf(w)+'%'+left : short(a)+' '+fmtBig(a.tokens_today);
+      const full = w
+        ? nameOf(a)+': '+leftOf(w)+'% left ('+w.label+') · '+resetLabel(w.resets_at)
+        : nameOf(a)+': '+fmtBig(a.tokens_today)+' tokens today, including cached';
+      return '<div class="usage-mini" title="'+esc(full)+'" aria-label="'+esc(full)+'"><span>'+txt+'</span>'+
         (w?'<div class="usage-bar"><i style="width:'+leftOf(w)+'%"></i></div>':'')+'</div>';
     }).join('')+(list.length?'':none)+'</div>';
   } else {
@@ -563,8 +578,10 @@ function activeView(){
   }
   // Waiting approvals must stay on screen: the inbox yields its top spot to them.
   const waiting = state.sessions.filter(s=>s.status==='waiting');
-  const rest = state.sessions.filter(s=>s.status!=='waiting');
-  return usageView()+waiting.map(cardHTML).join('')+inboxView()+rest.map(cardHTML).join('');
+  const rest = state.sessions.filter(s=>s.status!=='waiting' && s.status!=='idle');
+  const idles = state.sessions.filter(s=>s.status==='idle');
+  return usageView()+waiting.map(cardHTML).join('')+inboxView()+rest.map(cardHTML).join('')+
+    (idles.length?'<div class="sect-label">Idle ('+idles.length+')</div>'+idles.map(idleRow).join(''):'');
 }
 
 function todayView(){
@@ -637,7 +654,7 @@ function settingsView(){
       '<select class="poll" data-key="stuckMinutes" aria-label="Stuck threshold">'+
       [5,10,15,30].map(v=>'<option value="'+v+'" '+(s.stuck_minutes===v?'selected':'')+'>'+v+'m</option>').join('')+'</select></div>'+
       switchRow('notifyConflict','notify_conflict','Two agents edit the same file','')+
-      switchRow('sound','sound','Play a sound','system sound')+
+      switchRow('sound','sound','Sound when an agent needs you','finished agents stay silent')+
     '</div>'+
     '<div class="sect-label">Approvals</div><div class="set-group">'+
       '<div class="set-row"><div class="lbl"><b>Claude Code approvals</b><small>adds a hook to your Claude settings; works in any terminal</small></div>'+
@@ -719,6 +736,15 @@ async function mbLoad(){
   m.busy = false;
   if(state.route.view==='menubar') renderPanel(true);
 }
+// Fill the tab count once without opening the tab; errors stay silent.
+async function mbPeek(){
+  const m = state.mb;
+  if(m.loaded || m.busy) return;
+  let d; try{ d = await invoke('menubar_state'); }catch(e){ return; }
+  if(!d || m.loaded || m.busy) return;
+  m.data = d; m.loaded = true;
+  renderPanel(true);
+}
 async function mbReload(){
   const m = state.mb, seq = m.seq = (m.seq||0)+1;
   let d;
@@ -799,7 +825,7 @@ function renderPanel(keepScroll){
     tabs = '<div class="p-tabs">'+
       '<button class="tab'+(r.view==='active'?' on':'')+'" data-action="tab" data-tab="active">Active <span class="count'+(waitingCount?' alert':'')+'">'+state.sessions.length+'</span></button>'+
       '<button class="tab'+(r.view==='history'?' on':'')+'" data-action="tab" data-tab="history">History <span class="count">'+state.historyCount+'</span></button>'+
-      '<button class="tab'+(r.view==='menubar'?' on':'')+'" data-action="tab" data-tab="menubar">Menu bar <span class="count">'+(state.mb.data?state.mb.data.items.filter(i=>i.hidden).length:0)+'</span></button></div>';
+      '<button class="tab'+(r.view==='menubar'?' on':'')+'" data-action="tab" data-tab="menubar">Menu bar'+(state.mb.data?' <span class="count">'+state.mb.data.items.filter(i=>i.hidden).length+'</span>':'')+'</button></div>';
     body = r.view==='history' ? historyView() : r.view==='menubar' ? mbView() : activeView();
   }
   panel.innerHTML = head+tabs+'<div class="p-body">'+body+'</div>';
@@ -828,6 +854,8 @@ function updateDynamic(){
       const fill = card.querySelector('.bar-fill:not(.indet)'); if(fill) fill.style.width = (s.status==='done'?100:p.pct)+'%';
       const meta = card.querySelector('[data-meta]');
       if(meta) meta.innerHTML = metaHTML(s);
+      const iw = card.querySelector('[data-idle-when]');
+      if(iw) iw.textContent = 'ran '+fmtHM(s.elapsed);
       const step = card.querySelector('[data-step]');
       if(step && s.status==='working') step.textContent = s.step||'Thinking';
     }
@@ -1273,6 +1301,7 @@ async function boot(){
   lastSig = sigOf(state.sessions);
   prevStatuses = Object.fromEntries(state.sessions.map(s=>[s.id,s.status]));
   renderPanel();
+  mbPeek();
   refreshUsage();
   window.addEventListener('focus',()=>{ noteShown(true); refreshUsage(); });
   setInterval(()=>{ if(document.visibilityState==='visible') refreshUsage(); },60000);
@@ -1296,6 +1325,18 @@ async function boot(){
     const small = $('#panel .p-title small'); if(small) small.textContent = state.settings.paused?'paused':'live';
   });
   await listen('menubar://changed', ()=>{ if(state.route.view==='menubar' && !state.mb.busy) mbReload(); });
+  // Opens the same review dialog as a click, with the same key guard; never answers by itself.
+  await listen('panel://review', e=>{
+    const p = e.payload||{};
+    setRoute('active');
+    const s = state.sessions.find(x=>x.id===p.session);
+    if(p.request){
+      if(s && (s.approvals||[]).some(a=>a.id===p.request)) openHookApprovalModal(p.session, p.request);
+      else toast('Already answered');
+    } else if(s && s.status==='waiting' && s.pending_cmd){
+      openApprovalModal(p.session);
+    } else toast('Already answered');
+  });
 }
 boot();
 </script>

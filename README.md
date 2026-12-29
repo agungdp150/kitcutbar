@@ -29,7 +29,8 @@ It also:
 - **warns about shared files:** you hear about it when two agents edit the same file within 30 minutes
 - **shows status on the cat:** orange with a number when agents are waiting, blue when there is something to review, green while they work
 - **jumps to an agent's terminal tab** with one click
-- **notifies you** when an agent finishes, fails, needs input or looks stuck
+- **notifies you** when an agent finishes, fails, needs input or looks stuck. Click to go to its terminal, or answer short requests right there
+- **stays quiet** when you're already looking at that agent's Terminal tab
 - **shows usage limits and reset times** where the agent records them
 - **opens over fullscreen apps** and on every Space, in light or dark
 
@@ -58,7 +59,7 @@ macOS asks for permission when a feature needs it, and everything else works wit
 
 | Permission | Needed for |
 |---|---|
-| Notifications | Alerts |
+| Notifications | Alerts, and answering from them |
 | Accessibility | Hiding menu bar icons; answering Codex and Gemini prompts |
 | Automation (Terminal) | Jumping to a tab; reading and answering prompts in Terminal.app |
 
@@ -119,7 +120,8 @@ A Rust core reads these every few seconds and sends the result to a single-page 
 ui/index.html            the panel
 src-tauri/src/
   adapters/              one file per agent
-  engine.rs, inbox.rs    status, notifications, history, the list to review
+  engine.rs, inbox.rs    status, history, the list to review
+  notify.rs              notifications and their buttons
   hooks.rs, terminal.rs  approvals
   rules.rs               what "Always allow" accepts
   menubar.rs, panel.rs   menu bar group and the floating panel
@@ -134,7 +136,7 @@ Bug reports, ideas and pull requests are welcome. Start with [CONTRIBUTING.md](C
 node dev/preview.mjs && open dev/preview.html
 ```
 
-**Next up:** notifications you can click and answer, and helper agents grouped under the agent that started them.
+**Next up:** helper agents grouped under the agent that started them.
 
 ## License
 

@@ -6,6 +6,8 @@ use std::path::Path;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
+    #[serde(skip)]
+    pub key: String,
     pub id: i64,
     pub kind: String,
     pub session: String,
@@ -62,11 +64,12 @@ pub fn jumped(db: &Connection, session: &str) {
 pub fn list(db: &Connection, sessions: &[Session], now: u64) -> Vec<Item> {
     prune(db, now);
     let Ok(mut stmt) = db.prepare(
-        "SELECT id,kind,session,agent,project,task,detail,at FROM inbox ORDER BY at DESC,id DESC"
+        "SELECT id,kind,session,agent,project,task,detail,at,key FROM inbox ORDER BY at DESC,id DESC"
     ) else { return vec![] };
     let rows = stmt.query_map([], |r| {
         let session: String = r.get(2)?;
         Ok(Item {
+            key: r.get(8)?,
             jump: sessions.iter().any(|s| s.id == session && s.jump),
             id: r.get(0)?,
             kind: r.get(1)?,
@@ -116,7 +119,7 @@ impl Conflicts {
                             continue;
                         }
                     } else {
-                        alerts.push(detail.clone());
+                        alerts.push(key.clone());
                     }
                     add(db, &key, target, "conflict", &detail, now);
                 }
