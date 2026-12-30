@@ -23,6 +23,33 @@ pub fn mtime_epoch(p: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+/// An agent's folder and its extra profiles: `~/.codex`, then every `~/.codex-<name>`.
+/// Profiles that are links to one folder count once.
+pub fn profile_dirs(home: &Path, base: &str) -> Vec<PathBuf> {
+    let prefix = format!("{base}-");
+    let mut names: Vec<_> = std::fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n == base || n.starts_with(&prefix))
+        .collect();
+    names.sort();
+    let mut seen = std::collections::HashSet::new();
+    names
+        .into_iter()
+        .map(|n| home.join(n))
+        .filter(|p| p.is_dir() && p.canonicalize().is_ok_and(|c| seen.insert(c)))
+        .collect()
+}
+
+/// One folder inside each profile, such as every `sessions`. Profiles often link theirs to one place.
+pub fn profile_subdirs(home: &Path, base: &str, sub: &str) -> Vec<PathBuf> {
+    let mut seen = std::collections::HashSet::new();
+    let dirs = profile_dirs(home, base).into_iter().map(|d| d.join(sub));
+    dirs.filter(|d| d.canonicalize().is_ok_and(|c| seen.insert(c))).collect()
+}
+
 fn walk(dir: &Path, ext: &str, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > 6 {
         return;

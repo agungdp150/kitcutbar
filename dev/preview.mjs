@@ -10,7 +10,11 @@ const todos = (done, ...labels) => labels.map((label, i) => ({ label, done: i < 
 const icon = (id, name, hidden, more = {}) => ({ id, name, icon: null, hidden, watchable: false, watched: false, ...more });
 const usage = [
   { agent: 'codex', connected: true, tokens_today: null, note: '', windows: [
-    { label: '5 hours', used_percent: 29, resets_at: now + 9000 }, { label: 'Week', used_percent: 20, resets_at: now + 400000 }] },
+    { label: '5 hours', used_percent: 29, resets_at: now + 9000 }, { label: 'Week', used_percent: 20, resets_at: now + 400000 }],
+    accounts: [
+      { name: 'personal', plan: 'plus', active: false, windows: [{ label: '5 hours', used_percent: 0, resets_at: 0 }, { label: 'Week', used_percent: 62, resets_at: now + 200000 }] },
+      { name: 'work', plan: 'team', active: true, windows: [
+        { label: '5 hours', used_percent: 29, resets_at: now + 9000 }, { label: 'Week', used_percent: 20, resets_at: now + 400000 }] }] },
   { agent: 'claude', connected: true, tokens_today: null, note: '', windows: [
     { label: '5 hours', used_percent: 54, resets_at: now + 5400 }, { label: 'Week', used_percent: 38, resets_at: now + 300000 }] },
   { agent: 'qwen', connected: true, windows: [], tokens_today: 3200000, note: 'Qwen records tokens but no usage limits.' }];

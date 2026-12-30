@@ -31,7 +31,7 @@ It also:
 - **jumps to an agent's terminal tab** with one click
 - **notifies you** when an agent finishes, fails, needs input or looks stuck. Click to go to its terminal, or answer short requests right there
 - **stays quiet** when you're already looking at that agent's Terminal tab
-- **shows usage limits and reset times** where the agent records them
+- **shows usage limits and reset times** where the agent records them, one set per account if you use several
 - **opens over fullscreen apps** and on every Space, in light or dark
 
 | Shortcut | Action |
@@ -87,13 +87,14 @@ APPLE_SIGNING_IDENTITY="Your Certificate Name" npx @tauri-apps/cli@2 build --bun
 - For agents inside an IDE, KitCutBar brings the IDE forward but can't choose the window.
 - Qwen waits for KitCutBar before showing its own prompt. It appears when you open that terminal, or after 100 seconds.
 - macOS has no API for moving menu bar icons, so KitCutBar drags them for you and the pointer moves for about a second. Quitting brings every icon back.
+- Accounts are found in `~/.claude-<name>` and `~/.codex-<name>` folders, and in `auth-<name>.json` files kept beside Codex's `auth.json`. A config folder somewhere else isn't found.
 - The shared-file warning sees edits made with an agent's own edit tools, not files changed by shell commands. Gemini isn't covered.
 - An agent that goes quiet without recording a result is shown as *Not sure*, never as finished.
 - Clock and Control Center can't be hidden.
 
 ## Privacy and safety
 
-KitCutBar reads the session files your agents already keep on your Mac. It has no account, no analytics and no network code of its own. Its history stays in `~/Library/Application Support/com.agungdp150.kitcutbar/`.
+KitCutBar reads the session files your agents already keep on your Mac. To tell accounts apart it reads the account id, and nothing else, from Codex's login files and Claude's `.claude.json`. It has no account, no analytics and no network code of its own. Its history stays in `~/Library/Application Support/com.agungdp150.kitcutbar/`.
 
 It changes another tool's settings only when you turn on one of these, and it keeps a backup next to the file:
 
@@ -109,8 +110,8 @@ Turning the switch off removes the change. To report a security problem, see [SE
 
 | Agent | What KitCutBar reads |
 |---|---|
-| Claude Code | `~/.claude*/sessions/*.json`, `~/.claude/projects/**/*.jsonl` |
-| Codex CLI | `~/.codex/sessions/**/rollout-*.jsonl` |
+| Claude Code | `~/.claude*/sessions/*.json`, `~/.claude*/projects/**/*.jsonl` |
+| Codex CLI | `~/.codex*/sessions/**/rollout-*.jsonl` |
 | Gemini CLI | `~/.gemini/tmp/**/logs.json` |
 | Qwen Code | `~/.qwen/projects/**/chats/*.jsonl` |
 

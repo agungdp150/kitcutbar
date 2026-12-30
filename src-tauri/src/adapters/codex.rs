@@ -6,13 +6,11 @@ use std::path::Path;
 const RECENT: u64 = 6 * 3600;
 
 pub fn scan() -> Vec<Session> {
-    let root = match dirs::home_dir() {
-        Some(h) => h.join(".codex/sessions"),
-        None => return vec![],
-    };
-    recent_files(&root, "jsonl", RECENT)
+    let Some(home) = dirs::home_dir() else { return vec![] };
+    profile_subdirs(&home, ".codex", "sessions")
         .iter()
-        .filter_map(|p| parse_rollout(p))
+        .flat_map(|d| recent_files(d, "jsonl", RECENT))
+        .filter_map(|p| parse_rollout(&p))
         .collect()
 }
 

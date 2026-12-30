@@ -1,12 +1,15 @@
+use crate::adapters::{profile_dirs, profile_subdirs};
 use chrono::{DateTime, Local, TimeZone};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, FileExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
+use std::sync::Mutex;
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Window {
@@ -15,11 +18,25 @@ pub struct Window {
     pub resets_at: u64,
 }
 
+/// One login of an agent. Found on disk, so any number of them works without setup.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Default)]
+pub struct Account {
+    /// What the owner called it, such as `work` for `~/.claude-work`. Can be empty.
+    pub name: String,
+    pub plan: String,
+    /// The one a new session would use, where the agent keeps one login at a time.
+    pub active: bool,
+    pub windows: Vec<Window>,
+    pub updated_at: Option<u64>,
+}
+
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct Usage {
     pub agent: String,
     pub connected: bool,
+    /// Those of the account in use, or of the one heard from last.
     pub windows: Vec<Window>,
+    pub accounts: Vec<Account>,
     pub tokens_today: Option<u64>,
     pub updated_at: Option<u64>,
     pub note: String,
@@ -27,6 +44,11 @@ pub struct Usage {
 
 pub fn collect(home: &Path, exe: &Path, now: u64) -> Vec<Usage> {
     vec![codex(home, now), claude(home, exe, now), qwen(home, now)]
+}
+
+fn primary(accounts: &[Account]) -> Option<&Account> {
+    let known = accounts.iter().filter(|a| !a.windows.is_empty());
+    known.max_by_key(|a| (a.active, a.updated_at))
 }
 
 fn window(label: String, used: &Value, reset: &Value, now: u64) -> Option<Window> {
@@ -121,42 +143,158 @@ fn latest(path: &Path) -> io::Result<Option<Event>> {
     Ok(None)
 }
 
-fn codex(home: &Path, now: u64) -> Usage {
-    let mut files = vec![];
-    sessions(&home.join(".codex/sessions"), &mut files);
-    files.sort_unstable_by(|a, b| b.cmp(a));
-    let last = files
-        .iter()
-        .take(8)
-        .filter_map(|(_, p)| latest(p).ok().flatten())
-        .max_by_key(|(t, _)| *t);
-    let mut out = Usage {
-        agent: "codex".into(),
-        connected: last.is_some(),
-        windows: vec![],
-        tokens_today: None,
-        updated_at: None,
-        note: String::new(),
-    };
-    if let Some((t, limits)) = last {
-        out.updated_at = t.timestamp().try_into().ok();
-        for key in ["primary", "secondary"] {
-            let v = &limits[key];
-            let label = match v["window_minutes"].as_u64() {
-                Some(10080) => "Week".into(),
-                Some(60) => "1 hour".into(),
-                Some(n) if n % 60 == 0 => format!("{} hours", n / 60),
-                Some(n) => format!("{n} min"),
-                None => key.into(),
-            };
-            out.windows
-                .extend(window(label, &v["used_percent"], &v["resets_at"], now));
+#[derive(Deserialize)]
+struct Meta {
+    payload: Creator,
+}
+
+#[derive(Deserialize)]
+struct Creator {
+    creator_account_id: Option<String>,
+}
+
+// The account that started a rollout, from its first line. That line never
+// changes, so each file is read for it once.
+fn owner(path: &Path) -> String {
+    static SEEN: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+    if let Some(id) = SEEN.lock().unwrap().get(path) {
+        return id.clone();
+    }
+    let mut line = vec![];
+    let read = File::open(path)
+        .and_then(|f| BufReader::new(f.take(4 << 20)).read_until(b'\n', &mut line));
+    if read.is_err() || !line.ends_with(b"\n") {
+        return String::new(); // still being written
+    }
+    let id = serde_json::from_slice::<Meta>(&line)
+        .ok()
+        .and_then(|m| m.payload.creator_account_id)
+        .unwrap_or_default();
+    let mut seen = SEEN.lock().unwrap();
+    if seen.len() > 4096 {
+        seen.clear()
+    }
+    seen.insert(path.into(), id.clone());
+    id
+}
+
+#[derive(Deserialize)]
+struct Auth {
+    tokens: AuthTokens,
+}
+
+#[derive(Deserialize)]
+struct AuthTokens {
+    account_id: String,
+}
+
+// Only the account id is taken from a login file. The tokens beside it are not kept.
+fn login(path: &Path) -> Option<String> {
+    let auth: Auth = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    Some(auth.tokens.account_id)
+}
+
+// Account id -> the name its owner gave it: the `<name>` of a `~/.codex-<name>`
+// folder, or of an `auth-<name>.json` that an account switcher keeps beside auth.json.
+// Also whether there is such a switcher, so that one login at a time is in use.
+fn codex_names(dirs: &[PathBuf]) -> (BTreeMap<String, String>, bool) {
+    let mut names = BTreeMap::new();
+    let mut switched = false;
+    for dir in dirs {
+        let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+        if let (Some(name), Some(id)) = (folder.strip_prefix(".codex-"), login(&dir.join("auth.json"))) {
+            names.insert(id, name.to_string());
         }
     }
-    if out.windows.is_empty() {
-        out.note = "No Codex limits recorded yet.".into()
+    for e in dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()) {
+        let file = e.file_name();
+        let file = file.to_string_lossy();
+        let name = file.strip_prefix("auth-").and_then(|s| s.strip_suffix(".json"));
+        if let (Some(name), Some(id)) = (name, login(&e.path())) {
+            names.insert(id, name.to_string());
+            switched = true;
+        }
+    }
+    (names, switched)
+}
+
+fn codex_windows(limits: &Value, now: u64) -> Vec<Window> {
+    let mut out = vec![];
+    for key in ["primary", "secondary"] {
+        let v = &limits[key];
+        let label = match v["window_minutes"].as_u64() {
+            Some(10080) => "Week".into(),
+            Some(43200) => "Month".into(),
+            Some(60) => "1 hour".into(),
+            Some(n) if n % 1440 == 0 && n > 1440 => format!("{} days", n / 1440),
+            Some(n) if n % 60 == 0 => format!("{} hours", n / 60),
+            Some(n) => format!("{n} min"),
+            None => key.into(),
+        };
+        out.extend(window(label, &v["used_percent"], &v["resets_at"], now));
     }
     out
+}
+
+fn codex(home: &Path, now: u64) -> Usage {
+    let dirs = profile_dirs(home, ".codex");
+    let mut files = vec![];
+    for dir in profile_subdirs(home, ".codex", "sessions") {
+        sessions(&dir, &mut files);
+    }
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    // Account id -> rollouts read, and the newest limits among them. A file's
+    // last write is not its last limits event, so a few are compared.
+    let mut found: BTreeMap<String, (u8, Option<Event>)> = BTreeMap::new();
+    for (_, path) in files.iter().take(200) {
+        let (tried, last) = found.entry(owner(path)).or_default();
+        if *tried == 8 {
+            continue;
+        }
+        *tried += 1;
+        if let Some(event) = latest(path).ok().flatten() {
+            if last.as_ref().is_none_or(|(t, _)| *t < event.0) {
+                *last = Some(event)
+            }
+        }
+    }
+    let (mut names, switched) = codex_names(&dirs);
+    let active = switched.then(|| login(&home.join(".codex/auth.json"))).flatten();
+    let mut accounts = vec![];
+    for (id, (_, last)) in found {
+        let Some((t, limits)) = last else { continue };
+        accounts.push(Account {
+            name: names.remove(&id).unwrap_or_default(),
+            plan: limits["plan_type"].as_str().unwrap_or_default().into(),
+            active: active.as_deref() == Some(id.as_str()),
+            windows: codex_windows(&limits, now),
+            updated_at: t.timestamp().try_into().ok(),
+        });
+    }
+    let connected = !accounts.is_empty();
+    // Old rollouts name no account. Once their limits have reset they say nothing
+    // that the named accounts beside them don't.
+    let current = |a: &Account| !a.name.is_empty() || a.windows.iter().any(|w| w.resets_at > 0);
+    if accounts.iter().any(current) || !names.is_empty() {
+        accounts.retain(current);
+    }
+    // Named accounts with nothing recorded lately are still worth a line.
+    accounts.extend(names.into_iter().map(|(id, name)| Account {
+        name,
+        active: active.as_deref() == Some(id.as_str()),
+        ..Default::default()
+    }));
+    accounts.sort_by(|a, b| (&a.name, &a.plan).cmp(&(&b.name, &b.plan)));
+    let first = primary(&accounts).cloned().unwrap_or_default();
+    Usage {
+        agent: "codex".into(),
+        connected,
+        note: if first.windows.is_empty() { "No Codex limits recorded yet." } else { "" }.into(),
+        windows: first.windows,
+        accounts,
+        tokens_today: None,
+        updated_at: first.updated_at,
+    }
 }
 
 #[derive(Deserialize)]
@@ -171,6 +309,7 @@ fn qwen(home: &Path, now: u64) -> Usage {
         agent: "qwen".into(),
         connected: false,
         windows: vec![],
+        accounts: vec![],
         tokens_today: None,
         updated_at: None,
         note: "Qwen records tokens but no usage limits.".into(),
@@ -426,9 +565,31 @@ fn connected(home: &Path, exe: &Path) -> io::Result<bool> {
     Ok(!paths.is_empty())
 }
 
-fn profiles(home: &Path) -> usize {
-    let dirs = fs::read_dir(home).into_iter().flatten().flatten();
-    dirs.filter(|e| e.file_name().to_string_lossy().starts_with(".claude-") && e.path().is_dir()).count()
+// `first` for `~/.claude-first`. The folder Claude uses when none is chosen is `default`.
+fn claude_name(dir: &Path) -> String {
+    let folder = dir.file_name().unwrap_or_default().to_string_lossy();
+    let name = folder.trim_start_matches('.');
+    let name = name.strip_prefix("claude").unwrap_or(name).trim_start_matches(['-', '_']);
+    if name.is_empty() { "default" } else { name }.into()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    oauth_account: Login,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Login {
+    account_uuid: String,
+}
+
+// Two folders can be signed in to one account, which has one set of limits.
+fn claude_login(home: &Path, dir: &Path) -> Option<String> {
+    let file = if dir == home.join(".claude") { home.join(".claude.json") } else { dir.join(".claude.json") };
+    let profile: Profile = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+    Some(profile.oauth_account.account_uuid)
 }
 
 fn claude(home: &Path, exe: &Path, now: u64) -> Usage {
@@ -436,38 +597,55 @@ fn claude(home: &Path, exe: &Path, now: u64) -> Usage {
     let saved = object(&home.join(CACHE))
         .map(|(_, v)| v)
         .unwrap_or_default();
-    let windows: Vec<_> = LIMITS
-        .iter()
-        .filter_map(|(key, label)| {
-            let v = &saved["rate_limits"][key];
-            window(
-                label.to_string(),
-                &v["used_percentage"],
-                &v["resets_at"],
-                now,
-            )
-        })
-        .collect();
+    let mut accounts: Vec<Account> = vec![];
+    let mut logins: BTreeMap<String, usize> = BTreeMap::new();
+    for (dir, v) in saved["accounts"].as_object().into_iter().flatten() {
+        let path = Path::new(dir);
+        if !path.is_dir() {
+            continue;
+        }
+        let windows = LIMITS.iter().filter_map(|(key, label)| {
+            let v = &v["rate_limits"][key];
+            window(label.to_string(), &v["used_percentage"], &v["resets_at"], now)
+        });
+        let account = Account {
+            name: claude_name(path),
+            windows: windows.collect(),
+            updated_at: v["updated_at"].as_u64(),
+            ..Default::default()
+        };
+        let login = claude_login(home, path).unwrap_or_else(|| dir.clone());
+        match logins.get(&login) {
+            Some(&i) if accounts[i].updated_at < account.updated_at => accounts[i] = account,
+            Some(_) => (),
+            None => {
+                logins.insert(login, accounts.len());
+                accounts.push(account)
+            }
+        }
+    }
+    accounts.sort_by(|a, b| a.name.cmp(&b.name));
+    let first = primary(&accounts).cloned().unwrap_or_default();
     let note = if !connected {
         "Not connected."
-    } else if windows.is_empty() {
+    } else if first.windows.is_empty() {
         "Waiting for the next Claude reply."
-    } else if profiles(home) > 1 {
-        "Shows the Claude account that replied last."
     } else {
         ""
     };
     Usage {
         agent: "claude".into(),
         connected,
-        windows,
+        windows: first.windows,
+        accounts,
         tokens_today: None,
-        updated_at: saved["updated_at"].as_u64(),
+        updated_at: first.updated_at,
         note: note.into(),
     }
 }
 
-fn capture(home: &Path, input: &[u8], now: u64) -> io::Result<()> {
+// `dir` is the folder of the Claude profile that is reporting.
+fn capture(home: &Path, dir: &str, input: &[u8], now: u64) -> io::Result<()> {
     let v: Value = serde_json::from_slice(input)?;
     let mut limits = json!({});
     for (key, _) in LIMITS {
@@ -481,12 +659,21 @@ fn capture(home: &Path, input: &[u8], now: u64) -> io::Result<()> {
         return Ok(());
     }
     private_dir(home)?;
-    save(
-        &home.join(CACHE),
-        &json!({"rate_limits":limits,"updated_at":now}),
-        None,
-        false,
-    )
+    let file = home.join(CACHE);
+    let mut accounts = object(&file).map(|(_, v)| v["accounts"].clone()).unwrap_or_default();
+    if !accounts.is_object() {
+        accounts = json!({})
+    }
+    accounts[dir] = json!({"rate_limits":limits,"updated_at":now});
+    save(&file, &json!({"accounts":accounts}), None, false)
+}
+
+// Claude runs the status line with the profile's folder in CLAUDE_CONFIG_DIR, if it has one.
+fn config_dir(home: &Path) -> String {
+    let dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty());
+    let dir = dir.map_or_else(|| home.join(".claude"), PathBuf::from);
+    let text = dir.to_string_lossy();
+    if text.len() > 1 { text.trim_end_matches('/') } else { &text }.into()
 }
 
 fn statusline(home: Option<&Path>, cmd: &str, mut input: impl Read) -> io::Result<i32> {
@@ -498,7 +685,7 @@ fn statusline(home: Option<&Path>, cmd: &str, mut input: impl Read) -> io::Resul
         .is_ok()
     {
         if let Some(home) = home {
-            let _ = capture(home, &bytes, Local::now().timestamp() as u64);
+            let _ = capture(home, &config_dir(home), &bytes, Local::now().timestamp() as u64);
         }
     }
     if cmd.is_empty() {
@@ -611,6 +798,110 @@ bad
         assert_eq!(v[2].tokens_today, Some(4133));
     }
 
+    /// Reads this Mac's own accounts: `cargo test real_usage -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn real_usage() {
+        let home = dirs::home_dir().unwrap();
+        for u in collect(&home, Path::new("/missing"), Local::now().timestamp() as u64) {
+            println!("{} {:?}", u.agent, u.note);
+            for a in u.accounts {
+                let left: Vec<_> = a.windows.iter().map(|w| format!("{} {}% used", w.label, w.used_percent)).collect();
+                println!("  {:?} {:?} active={} {left:?}", a.name, a.plan, a.active);
+            }
+        }
+    }
+
+    #[test]
+    fn codex_accounts_are_found_and_named() {
+        let tmp = Home::new();
+        let home = &tmp.0;
+        let now = 1_000_000;
+        let rollout = |dir: &str, file: &str, account: &str, plan: &str, used: u64| {
+            let dir = home.join(dir).join("sessions/2026/12/29");
+            fs::create_dir_all(&dir).unwrap();
+            let meta = json!({"type":"session_meta","payload":{"creator_account_id":account,"base_instructions":"x"}});
+            let limits = json!({"timestamp":"2026-12-29T01:02:03Z","payload":{"rate_limits":{"limit_id":"codex","plan_type":plan,
+                "primary":{"used_percent":used,"window_minutes":300,"resets_at":now+60}}}});
+            fs::write(dir.join(file), format!("{meta}\n{limits}\n")).unwrap();
+        };
+        let auth = |file: &str, account: &str| {
+            let v = json!({"tokens":{"account_id":account,"access_token":"secret"}});
+            fs::write(home.join(file), v.to_string()).unwrap()
+        };
+        // One folder whose login is swapped, and one folder of its own.
+        rollout(".codex", "a.jsonl", "A", "team", 10);
+        rollout(".codex", "b.jsonl", "B", "plus", 20);
+        rollout(".codex", "c.jsonl", "X", "free", 30);
+        rollout(".codex-side", "d.jsonl", "D", "pro", 40);
+        let old = r#"{"timestamp":"2026-09-01T01:02:03Z","payload":{"rate_limits":{"primary":{"used_percent":50,"window_minutes":43200,"resets_at":5}}}}"#;
+        fs::write(home.join(".codex/sessions/old.jsonl"), format!("{{}}\n{old}\n")).unwrap();
+        assert_eq!(codex_windows(&serde_json::from_str::<Value>(old).unwrap()["payload"]["rate_limits"], 1)[0].label, "Month");
+        auth(".codex/auth.json", "A");
+        auth(".codex/auth-work.json", "A");
+        auth(".codex/auth-home.json", "B");
+        auth(".codex/auth-spare.json", "C");
+        auth(".codex-side/auth.json", "D");
+        let u = codex(home, now);
+        let seen: Vec<_> = u
+            .accounts
+            .iter()
+            .map(|a| (a.name.as_str(), a.plan.as_str(), a.active, a.windows.first().map(|w| w.used_percent)))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("", "free", false, Some(30.)),
+                ("home", "plus", false, Some(20.)),
+                ("side", "pro", false, Some(40.)),
+                ("spare", "", false, None),
+                ("work", "team", true, Some(10.)),
+            ]
+        );
+        assert_eq!(u.windows, u.accounts[4].windows, "the account in use leads");
+        assert!(u.connected && u.note.is_empty());
+
+        // Folders only, one of them a link: nothing is "in use", and an old reading is kept when it is all there is.
+        let tmp = Home::new();
+        let home = &tmp.0;
+        fs::create_dir_all(home.join(".codex/sessions")).unwrap();
+        fs::write(home.join(".codex/sessions/old.jsonl"), format!("{{}}\n{old}\n")).unwrap();
+        fs::create_dir(home.join(".codex-twin")).unwrap();
+        symlink(home.join(".codex/sessions"), home.join(".codex-twin/sessions")).unwrap();
+        assert_eq!(profile_subdirs(home, ".codex", "sessions").len(), 1);
+        fs::write(home.join(".codex/auth.json"), r#"{"tokens":{"account_id":"A"}}"#).unwrap();
+        let u = codex(home, now);
+        assert_eq!((u.accounts.len(), u.windows.len(), u.accounts[0].active), (1, 1, false));
+        fs::write(home.join(".codex-twin/auth.json"), r#"{"tokens":{"account_id":"B"}}"#).unwrap();
+        let u = codex(home, now);
+        assert_eq!(u.accounts.iter().map(|a| (a.name.as_str(), a.active)).collect::<Vec<_>>(), [("twin", false)]);
+    }
+
+    #[test]
+    fn claude_accounts_by_folder() {
+        let tmp = Home::new();
+        let home = &tmp.0;
+        let limits = |used: u64| json!({"rate_limits":{"seven_day":{"used_percentage":used,"resets_at":900}}}).to_string();
+        let dir = |name: &str, login: &str| {
+            let d = home.join(name);
+            fs::create_dir(&d).unwrap();
+            let file = if name == ".claude" { home.join(".claude.json") } else { d.join(".claude.json") };
+            fs::write(file, json!({"oauthAccount":{"accountUuid":login}}).to_string()).unwrap();
+            d.to_str().unwrap().to_string()
+        };
+        let (main, work, twin, gone) = (dir(".claude", "1"), dir(".claude-work", "2"), dir(".claude_twin", "2"), dir(".claude-gone", "3"));
+        capture(home, &main, limits(10).as_bytes(), 100).unwrap();
+        capture(home, &twin, limits(20).as_bytes(), 200).unwrap();
+        capture(home, &work, limits(30).as_bytes(), 300).unwrap();
+        capture(home, &gone, limits(40).as_bytes(), 400).unwrap();
+        fs::remove_dir_all(gone).unwrap();
+        let u = claude(home, home, 500);
+        let seen: Vec<_> = u.accounts.iter().map(|a| (a.name.as_str(), a.windows[0].used_percent)).collect();
+        assert_eq!(seen, [("default", 10.), ("work", 30.)], "one line per login, newest folder wins");
+        assert_eq!((u.windows[0].used_percent, u.updated_at), (30., Some(300)));
+        assert_eq!(claude_name(Path::new("/x/team")), "team");
+    }
+
     #[test]
     fn profiles_restore_and_fallback() {
         let tmp = Home::new();
@@ -672,12 +963,13 @@ bad
         let tmp = Home::new();
         let home = &tmp.0;
         let input = br#"{"extra":1,"rate_limits":{"five_hour":{"used_percentage":9,"resets_at":30,"extra":1},"other":2}}"#;
-        capture(home, input, 10).unwrap();
-        capture(home, b"{}", 12).unwrap();
+        let dir = home.to_str().unwrap();
+        capture(home, dir, input, 10).unwrap();
+        capture(home, dir, b"{}", 12).unwrap();
         let file = home.join(CACHE);
         assert_eq!(
             object(&file).unwrap().1,
-            json!({"updated_at":10,"rate_limits":{"five_hour":{"used_percentage":9.0,"resets_at":30}}})
+            json!({"accounts":{dir:{"updated_at":10,"rate_limits":{"five_hour":{"used_percentage":9.0,"resets_at":30}}}}})
         );
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(

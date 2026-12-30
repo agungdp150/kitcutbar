@@ -90,6 +90,12 @@ const upd=async s=>{await onUpd({payload:{sessions:s,history_count:0}});await ti
  replies.get_usage=U;await winH.focus();await tick();await click({action:'tab',tab:'active'});
  assert(P().includes('60% left')&&P().includes('85.0M tokens')&&P().includes('Codex 60%')&&!P().includes('Not connected'));
  await click({action:'usage-toggle'});assert(P().includes('75% left')&&P().includes('data-action="usage-connect" data-on="1"')&&P().includes('No &lt;limits&gt;'),'connect is reachable');
+ U[0].accounts=[{name:'home',plan:'plus',active:false,windows:[{label:'Week',used_percent:12,resets_at:0}]},{name:'spare',plan:'',active:false,windows:[]},
+  {name:'work',plan:'team',active:true,windows:U[0].windows},{name:'',plan:'free',active:false,windows:[]}];
+ await click({action:'usage-toggle'});await click({action:'usage-toggle'});
+ assert(P().includes('<b>home</b><span>Plus</span>')&&P().includes('88% left')&&P().includes('<b>work</b><span>Team · in use</span>')&&P().includes('<b>spare</b></div><div class="usage-note">No limits recorded lately.')&&P().includes('<b>Free</b></div>'),'one block per account');
+ U[0].accounts=[U[0].accounts[2]];await click({action:'usage-toggle'});await click({action:'usage-toggle'});
+ assert(!P().includes('usage-acct')&&P().includes('75% left'),'a single account has no heading');
  await click({action:'usage-toggle'});
  const unow=Math.floor(Date.now()/1000);
  replies.get_usage=[{agent:'codex',connected:true,windows:[{label:'5 hours',used_percent:29,resets_at:unow+3600}],tokens_today:null,note:''},

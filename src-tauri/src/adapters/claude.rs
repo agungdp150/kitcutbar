@@ -2,13 +2,13 @@ use super::*;
 use crate::model::{LogLine, Session, Todo};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const RECENT: u64 = 6 * 3600;
 
 pub fn scan() -> Vec<Session> {
     let Some(home) = dirs::home_dir() else { return vec![] };
-    let projects = home.join(".claude/projects");
+    let projects = profile_subdirs(&home, ".claude", "projects");
     match status_files(&home) {
         Some(files) => {
             let started = process_starts(&files);
@@ -19,12 +19,22 @@ pub fn scan() -> Vec<Session> {
                 .collect()
         }
         // Claude versions without status files: all we have is recently written logs.
-        None => recent_files(&projects, "jsonl", RECENT)
+        None => projects
             .iter()
-            .filter_map(|f| parse_transcript(f, "claude"))
+            .flat_map(|d| recent_files(d, "jsonl", RECENT))
+            .filter_map(|f| parse_transcript(&f, "claude"))
             .filter(|s| now_epoch().saturating_sub(s.mtime) <= 120)
             .collect(),
     }
+}
+
+fn transcript(projects: &[PathBuf], sid: &str) -> Option<PathBuf> {
+    let file = format!("{sid}.jsonl");
+    projects
+        .iter()
+        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .map(|d| d.path().join(&file))
+        .find(|p| p.is_file())
 }
 
 /// Claude keeps `<profile>/sessions/<pid>.json` for each running session.
@@ -83,17 +93,11 @@ fn is_running(v: &Value, started: &HashMap<u64, String>) -> bool {
     }
 }
 
-fn live_session(v: &Value, projects: &Path, now_ms: u64) -> Option<Session> {
+fn live_session(v: &Value, projects: &[PathBuf], now_ms: u64) -> Option<Session> {
     let sid = v["sessionId"].as_str()?;
     let cwd = v["cwd"].as_str().unwrap_or_default();
     let updated = v["statusUpdatedAt"].as_u64().or(v["startedAt"].as_u64()).unwrap_or(now_ms);
-    let transcript = std::fs::read_dir(projects)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|d| d.path().join(format!("{sid}.jsonl")))
-        .find(|p| p.is_file());
-    let mut s = transcript
+    let mut s = transcript(projects, sid)
         .and_then(|p| parse_transcript(&p, "claude"))
         .unwrap_or_else(|| Session::new("claude", sid, cwd));
     s.id = format!("claude:{sid}");
@@ -250,13 +254,7 @@ fn from_parts(m: &Value) -> Option<Value> {
 /// Did the last turn of a session end normally? For one whose process is already gone.
 pub fn turn_ended(id: &str) -> bool {
     let (Some(home), Some(sid)) = (dirs::home_dir(), id.strip_prefix("claude:")) else { return false };
-    let file = format!("{sid}.jsonl");
-    std::fs::read_dir(home.join(".claude/projects"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|d| d.path().join(&file))
-        .find(|p| p.is_file())
+    transcript(&profile_subdirs(&home, ".claude", "projects"), sid)
         .and_then(|p| parse_transcript(&p, "claude"))
         .is_some_and(|s| s.status == "idle")
 }
@@ -451,8 +449,7 @@ mod tests {
 
     #[test]
     fn status_and_turn_time_come_from_claude() {
-        let none = Path::new("/nonexistent");
-        let s = |st| live_session(&file(st), none, 200_000).unwrap();
+        let s = |st| live_session(&file(st), &[], 200_000).unwrap();
         let idle = s("idle");
         assert_eq!((idle.status.as_str(), idle.elapsed, idle.task.as_str()), ("idle", 60, "Fix login"));
         assert_eq!((idle.id.as_str(), idle.project.as_str()), ("claude:abc", "app"));

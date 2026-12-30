@@ -253,6 +253,8 @@
   .usage-agent-head b { font-size:12px; flex:1; min-width:0; }
   .usage-win { margin:5px 0; }
   .usage-lbl { display:flex; justify-content:space-between; gap:8px; font-size:10.5px; color:var(--ink2); font-weight:600; font-variant-numeric:tabular-nums; }
+  .usage-acct { display:flex; align-items:baseline; gap:6px; font-size:11px; font-weight:700; margin-top:8px; }
+  .usage-acct span { font-size:10.5px; font-weight:600; color:var(--ink3); }
   .usage-sub { font-size:10.5px; color:var(--ink2); margin-top:4px; }
   .usage-note { font-size:10.5px; color:var(--ink3); margin-top:3px; line-height:1.5; }
 
@@ -504,9 +506,17 @@ function usageView(){
     }).join('')+(list.length?'':none)+'</div>';
   } else {
     inner = list.map(a=>{
-      const wins = (a.windows||[]).map(w=>
+      const bars = ws=>(ws||[]).map(w=>
         '<div class="usage-win"><div class="usage-lbl"><span>'+esc(w.label)+'</span><span>'+leftOf(w)+'% left · '+resetLabel(w.resets_at)+'</span></div>'+
         '<div class="usage-bar"><i style="width:'+leftOf(w)+'%"></i></div></div>').join('');
+      // One account needs no heading. Several get one each, named by folder or login file, else by plan.
+      const accts = a.accounts||[];
+      const wins = accts.length<2 ? bars(a.windows) : accts.map(c=>{
+        const plan = c.plan ? c.plan[0].toUpperCase()+c.plan.slice(1) : '';
+        const tags = [c.name&&plan, c.active&&'in use'].filter(Boolean).join(' · ');
+        return '<div class="usage-acct"><b>'+esc(c.name||plan||'Other account')+'</b>'+(tags?'<span>'+esc(tags)+'</span>':'')+'</div>'+
+          (bars(c.windows)||'<div class="usage-note">No limits recorded lately.</div>');
+      }).join('');
       const conn = a.agent==='claude'
         ? (a.connected
           ? '<button class="btn quiet sm" data-action="usage-connect" data-on="0">Disconnect</button>'
