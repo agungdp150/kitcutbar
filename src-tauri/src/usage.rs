@@ -81,7 +81,20 @@ fn sessions(dir: &Path, files: &mut Vec<(std::time::SystemTime, PathBuf)>) {
     }
 }
 
-type Event = (DateTime<chrono::FixedOffset>, Value);
+type Time = DateTime<chrono::FixedOffset>;
+
+enum Event {
+    Limits(Value),
+    /// The account ran out. Codex then records no percentages, only when to try again.
+    Out(Option<u64>),
+}
+
+/// What a rollout says last: its newest limits, and a later "ran out" if there is one.
+#[derive(Default)]
+struct Latest {
+    limits: Option<(Time, Value)>,
+    out: Option<(Time, Option<u64>)>,
+}
 
 #[derive(Deserialize)]
 struct Rollout {
@@ -91,22 +104,54 @@ struct Rollout {
 
 #[derive(Deserialize)]
 struct Payload {
+    #[serde(default)]
     rate_limits: Value,
+    #[serde(default)]
+    error: Value,
 }
 
 impl Rollout {
-    fn event(self) -> Option<Event> {
-        let limits = self.payload.rate_limits;
+    fn event(self) -> Option<(Time, Event)> {
+        let at = DateTime::parse_from_rfc3339(&self.timestamp).ok()?;
+        let Payload { rate_limits: limits, error } = self.payload;
+        if error["codex_error_info"] == "usage_limit_exceeded" {
+            let until = retry_at(error["message"].as_str().unwrap_or_default(), at);
+            return Some((at, Event::Out(until)));
+        }
         if !limits.is_object() || limits["limit_id"].as_str().is_some_and(|s| s != "codex") {
             return None;
         }
-        Some((DateTime::parse_from_rfc3339(&self.timestamp).ok()?, limits))
+        Some((at, Event::Limits(limits)))
     }
+}
+
+// Codex ends the message with "try again at Dec 31st, 2026 12:11 AM." or, on the
+// same day, "try again at 12:11 AM.", in this Mac's time zone.
+fn retry_at(message: &str, at: Time) -> Option<u64> {
+    let text = message.rsplit_once("try again at ")?.1.trim().trim_end_matches('.');
+    let said = at.with_timezone(&Local).naive_local();
+    let when = match text.split_once(',') {
+        Some((day, rest)) => {
+            let day = day.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            chrono::NaiveDateTime::parse_from_str(&format!("{day},{rest}"), "%b %d, %Y %I:%M %p").ok()?
+        }
+        None => {
+            let time = chrono::NaiveTime::parse_from_str(text, "%I:%M %p").ok()?;
+            let when = said.date().and_time(time);
+            if when < said { when + chrono::Duration::days(1) } else { when }
+        }
+    };
+    Local.from_local_datetime(&when).earliest()?.timestamp().try_into().ok()
+}
+
+fn contains(line: &[u8], word: &[u8]) -> bool {
+    line.windows(word.len()).any(|s| s == word)
 }
 
 // Rollouts append chronologically. Stream split lines separately so even a
 // very large tool result need not be assembled in memory.
-fn latest(path: &Path) -> io::Result<Option<Event>> {
+fn latest(path: &Path) -> io::Result<Latest> {
+    let mut found = Latest::default();
     let mut f = File::open(path)?;
     let mut end = f.metadata()?.len();
     let mut pos = end;
@@ -125,7 +170,7 @@ fn latest(path: &Path) -> io::Result<Option<Event>> {
             let start = pos + i as u64;
             let row = if end <= pos + n as u64 {
                 let line = &buf[i..(end - pos) as usize];
-                if line.windows(13).any(|s| s == b"\"rate_limits\"") {
+                if contains(line, b"\"rate_limits\"") || contains(line, b"usage_limit_exceeded") {
                     serde_json::from_slice::<Rollout>(line).ok()
                 } else {
                     None
@@ -134,13 +179,18 @@ fn latest(path: &Path) -> io::Result<Option<Event>> {
                 f.seek(SeekFrom::Start(start))?;
                 serde_json::from_reader(BufReader::new((&mut f).take(end - start))).ok()
             };
-            if let Some(event) = row.and_then(Rollout::event) {
-                return Ok(Some(event));
+            match row.and_then(Rollout::event) {
+                Some((at, Event::Limits(limits))) => {
+                    found.limits = Some((at, limits));
+                    return Ok(found);
+                }
+                Some((at, Event::Out(until))) if found.out.is_none() => found.out = Some((at, until)),
+                _ => (),
             }
             end = start.saturating_sub(1);
         }
     }
-    Ok(None)
+    Ok(found)
 }
 
 #[derive(Deserialize)]
@@ -243,38 +293,55 @@ fn codex(home: &Path, now: u64) -> Usage {
         sessions(&dir, &mut files);
     }
     files.sort_unstable_by(|a, b| b.cmp(a));
-    // Account id -> rollouts read, and the newest limits among them. A file's
+    // Account id -> rollouts read, and the newest of each kind among them. A file's
     // last write is not its last limits event, so a few are compared.
-    let mut found: BTreeMap<String, (u8, Option<Event>)> = BTreeMap::new();
+    let mut found: BTreeMap<String, (u8, Latest)> = BTreeMap::new();
     for (_, path) in files.iter().take(200) {
         let (tried, last) = found.entry(owner(path)).or_default();
         if *tried == 8 {
             continue;
         }
         *tried += 1;
-        if let Some(event) = latest(path).ok().flatten() {
-            if last.as_ref().is_none_or(|(t, _)| *t < event.0) {
-                *last = Some(event)
-            }
+        let Ok(next) = latest(path) else { continue };
+        if next.limits.as_ref().is_some_and(|n| last.limits.as_ref().is_none_or(|l| l.0 < n.0)) {
+            last.limits = next.limits
+        }
+        if next.out.as_ref().is_some_and(|n| last.out.as_ref().is_none_or(|l| l.0 < n.0)) {
+            last.out = next.out
         }
     }
     let (mut names, switched) = codex_names(&dirs);
     let active = switched.then(|| login(&home.join(".codex/auth.json"))).flatten();
     let mut accounts = vec![];
     for (id, (_, last)) in found {
-        let Some((t, limits)) = last else { continue };
+        let read = last.limits.as_ref().map(|(t, _)| *t);
+        // Running out counts until Codex's retry time, or a week when it gave none,
+        // and only while no later reply shows the account working again.
+        let out = last.out.filter(|(t, until)| {
+            read.is_none_or(|r| r < *t)
+                && until.map_or(t.timestamp() + 7 * 86400 > now as i64, |u| u > now)
+        });
+        let Some(at) = out.map(|(t, _)| t).or(read) else { continue };
+        let limits = last.limits.map(|(_, v)| v).unwrap_or_default();
         accounts.push(Account {
             name: names.remove(&id).unwrap_or_default(),
             plan: limits["plan_type"].as_str().unwrap_or_default().into(),
             active: active.as_deref() == Some(id.as_str()),
-            windows: codex_windows(&limits, now),
-            updated_at: t.timestamp().try_into().ok(),
+            windows: match out {
+                Some((_, until)) => vec![Window {
+                    label: "Limit reached".into(),
+                    used_percent: 100.,
+                    resets_at: until.unwrap_or(0),
+                }],
+                None => codex_windows(&limits, now),
+            },
+            updated_at: at.timestamp().try_into().ok(),
         });
     }
     let connected = !accounts.is_empty();
     // Old rollouts name no account. Once their limits have reset they say nothing
     // that the named accounts beside them don't.
-    let current = |a: &Account| !a.name.is_empty() || a.windows.iter().any(|w| w.resets_at > 0);
+    let current = |a: &Account| !a.name.is_empty() || a.windows.iter().any(|w| w.resets_at > 0 || w.used_percent > 0.);
     if accounts.iter().any(current) || !names.is_empty() {
         accounts.retain(current);
     }
@@ -821,7 +888,7 @@ bad
             let dir = home.join(dir).join("sessions/2026/12/29");
             fs::create_dir_all(&dir).unwrap();
             let meta = json!({"type":"session_meta","payload":{"creator_account_id":account,"base_instructions":"x"}});
-            let limits = json!({"timestamp":"2026-12-29T01:02:03Z","payload":{"rate_limits":{"limit_id":"codex","plan_type":plan,
+            let limits = json!({"timestamp":"1970-01-12T00:00:00Z","payload":{"rate_limits":{"limit_id":"codex","plan_type":plan,
                 "primary":{"used_percent":used,"window_minutes":300,"resets_at":now+60}}}});
             fs::write(dir.join(file), format!("{meta}\n{limits}\n")).unwrap();
         };
@@ -860,6 +927,32 @@ bad
         );
         assert_eq!(u.windows, u.accounts[4].windows, "the account in use leads");
         assert!(u.connected && u.note.is_empty());
+
+        // B runs out: Codex records an error and a time, no percentages.
+        let said = Local.timestamp_opt(now as i64 - 60, 0).unwrap();
+        let until = Local.timestamp_opt(now as i64 + 3600, 0).unwrap();
+        let out = |message: String| {
+            let premium = json!({"timestamp":said.to_rfc3339(),"payload":{"type":"token_count","rate_limits":{"limit_id":"premium","primary":null}}});
+            let end = json!({"timestamp":said.to_rfc3339(),"payload":{"type":"task_complete",
+                "error":{"message":message,"codex_error_info":"usage_limit_exceeded"}}});
+            let meta = json!({"payload":{"creator_account_id":"B"}});
+            fs::write(home.join(".codex/sessions/out.jsonl"), format!("{meta}\n{premium}\n{end}\n")).unwrap();
+            codex(home, now).accounts[1].clone()
+        };
+        let long = out(format!("You\u{2019}ve hit your usage limit. Upgrade or try again at {}.", until.format("%b %-dth, %Y %-I:%M %p")));
+        let reached = |at| vec![Window { label: "Limit reached".into(), used_percent: 100., resets_at: at }];
+        let floor = (now + 3600) / 60 * 60;
+        assert_eq!((long.name.as_str(), long.plan.as_str(), long.windows), ("home", "plus", reached(floor)));
+        assert_eq!(out(format!("Limit hit, try again at {}.", until.format("%-I:%M %p"))).windows, reached(floor));
+        assert_eq!(out("You've hit your usage limit.".into()).windows, reached(0));
+        let past = Local.timestamp_opt(now as i64 - 30, 0).unwrap();
+        assert_eq!(out(format!("try again at {}.", past.format("%b %-dst, %Y %-I:%M %p"))).windows[0].label, "5 hours", "over");
+        // A later reply means the account works again.
+        let later = json!({"timestamp":Local.timestamp_opt(now as i64 - 5, 0).unwrap().to_rfc3339(),"payload":{"rate_limits":{
+            "limit_id":"codex","plan_type":"plus","primary":{"used_percent":3,"window_minutes":300,"resets_at":now+60}}}});
+        let mut file = OpenOptions::new().append(true).open(home.join(".codex/sessions/out.jsonl")).unwrap();
+        writeln!(file, "{later}").unwrap();
+        assert_eq!(codex(home, now).accounts[1].windows[0].used_percent, 3.);
 
         // Folders only, one of them a link: nothing is "in use", and an old reading is kept when it is all there is.
         let tmp = Home::new();

@@ -94,6 +94,8 @@ const upd=async s=>{await onUpd({payload:{sessions:s,history_count:0}});await ti
   {name:'work',plan:'team',active:true,windows:U[0].windows},{name:'',plan:'free',active:false,windows:[]}];
  await click({action:'usage-toggle'});await click({action:'usage-toggle'});
  assert(P().includes('<b>home</b><span>Plus</span>')&&P().includes('88% left')&&P().includes('<b>work</b><span>Team · in use</span>')&&P().includes('<b>spare</b></div><div class="usage-note">No limits recorded lately.')&&P().includes('<b>Free</b></div>'),'one block per account');
+ U[0].accounts[1].windows=[{label:'Limit reached',used_percent:100,resets_at:0}];await click({action:'usage-toggle'});await click({action:'usage-toggle'});
+ assert(P().includes('<span>Limit reached</span><span>0% left</span>'),'ran out, retry time unknown');
  U[0].accounts=[U[0].accounts[2]];await click({action:'usage-toggle'});await click({action:'usage-toggle'});
  assert(!P().includes('usage-acct')&&P().includes('75% left'),'a single account has no heading');
  await click({action:'usage-toggle'});

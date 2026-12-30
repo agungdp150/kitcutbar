@@ -507,7 +507,7 @@ function usageView(){
   } else {
     inner = list.map(a=>{
       const bars = ws=>(ws||[]).map(w=>
-        '<div class="usage-win"><div class="usage-lbl"><span>'+esc(w.label)+'</span><span>'+leftOf(w)+'% left · '+resetLabel(w.resets_at)+'</span></div>'+
+        '<div class="usage-win"><div class="usage-lbl"><span>'+esc(w.label)+'</span><span>'+leftOf(w)+'% left'+(w.resets_at||leftOf(w)?' · '+resetLabel(w.resets_at):'')+'</span></div>'+
         '<div class="usage-bar"><i style="width:'+leftOf(w)+'%"></i></div></div>').join('');
       // One account needs no heading. Several get one each, named by folder or login file, else by plan.
       const accts = a.accounts||[];
