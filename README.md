@@ -29,7 +29,7 @@ It also:
 - **warns about shared files:** you hear about it when two agents edit the same file within 30 minutes
 - **shows status on the cat:** orange with a number when agents are waiting, blue when there is something to review, green while they work
 - **jumps to an agent's terminal tab** with one click
-- **notifies you** when an agent finishes, fails, needs input or looks stuck. Click to go to its terminal, or approve and deny requests right there
+- **notifies you** when an agent finishes, fails, needs input or looks stuck. Those that need an answer are marked ✋ *Action needed*. Click to go to its terminal, or approve and deny requests right there
 - **stays quiet** when you're already looking at that agent's Terminal tab
 - **shows usage limits and reset times** where the agent records them, one set per account if you use several
 - **opens over fullscreen apps** and on every Space, in light or dark

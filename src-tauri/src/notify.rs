@@ -71,13 +71,14 @@ fn notice(s: &Session, kind: &str, sound: bool) -> Alert {
             format!("{} · no progress for {} minutes", s.project, s.quiet_for / 60),
         ),
         _ => {
-            alert.subtitle = s.project.clone();
+            // Set apart from the notifications that only report something.
+            alert.subtitle = format!("Action needed · {}", s.project);
             alert.category = REVIEW;
             if let Some(a) = s.approvals.last() {
                 alert.id = format!("approval:{}", a.id);
                 alert.request = Some(a.id.clone());
                 alert.category = if fits(a) { ANSWER } else { DECLINE };
-                (format!("{name} wants to use {}", a.tool), a.detail.clone())
+                (format!("✋ {name} wants to use {}", a.tool), a.detail.clone())
             } else {
                 // The session has a tab only when the whole prompt was read from it.
                 if let (Some(prompt), Some(tab)) = (&s.pending_cmd, &s.terminal) {
@@ -85,7 +86,7 @@ fn notice(s: &Session, kind: &str, sound: bool) -> Alert {
                     alert.screen = Some((prompt.clone(), tab.tty.clone()));
                 }
                 let prompt = s.pending_cmd.as_deref().unwrap_or("answer it in the terminal");
-                (format!("{name} needs your input"), adapters::short(prompt, 600))
+                (format!("✋ {name} needs your input"), adapters::short(prompt, 600))
             }
         }
     };
@@ -640,8 +641,13 @@ mod tests {
         let alert = notice(&s, "waiting", true);
         assert_eq!(alert.id, "approval:first");
         assert_eq!(alert.category, ANSWER);
-        assert_eq!(alert.title, "Claude Code wants to use Bash");
-        assert_eq!(alert.subtitle, "work");
+        assert_eq!(alert.title, "✋ Claude Code wants to use Bash");
+        assert_eq!(alert.subtitle, "Action needed · work");
+        assert_eq!((prompt.title.as_str(), prompt.subtitle.as_str()), ("✋ Claude Code needs your input", "Action needed · work"));
+        for kind in ["done", "error", "ended", "stuck"] {
+            let report = notice(&s, kind, false);
+            assert!(!report.title.contains('✋') && report.subtitle.is_empty(), "{kind}");
+        }
         assert_eq!(alert.body, "echo   hi\n  # details");
         assert!(alert.screen.is_none(), "a hook request is answered through the hook");
         s.approvals[0].truncated = true;
