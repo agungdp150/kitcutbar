@@ -11,6 +11,8 @@ pub fn scan() -> Vec<Session> {
     };
     recent_files(&root, "jsonl", RECENT)
         .iter()
+        // A subagent's log sits beside `chats` and carries its parent's session id.
+        .filter(|f| f.parent().is_some_and(|d| d.ends_with("chats")))
         .filter_map(|f| {
             let mut s = claude::parse_transcript(f, "qwen")?;
             let stem = f.file_stem()?.to_string_lossy().to_string();

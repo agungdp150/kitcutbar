@@ -397,6 +397,10 @@ fn record_scan(eng: &mut Engine, mut candidates: Vec<Session>, now: u64, to_noti
             && !eng.notified.contains(&key)
         {
             eng.notified.insert(key.clone());
+            // When it happened, which for a run found at launch was a while ago.
+            let ended = if c.mtime > 0 { c.mtime.min(now) } else { now };
+            let when = chrono::TimeZone::timestamp_opt(&chrono::Local, ended as i64, 0)
+                .single().unwrap_or_else(chrono::Local::now);
             let h = HistoryEntry {
                 id: c.id.clone(),
                 agent: c.agent.clone(),
@@ -406,7 +410,7 @@ fn record_scan(eng: &mut Engine, mut candidates: Vec<Session>, now: u64, to_noti
                 tokens: c.tokens,
                 files: c.files,
                 status: c.status.clone(),
-                when: chrono::Local::now().format("%b %-d, %H:%M").to_string(),
+                when: when.format("%b %-d, %H:%M").to_string(),
                 result: if c.status == "ended" {
                     "Ended, result not confirmed".into()
                 } else if c.status == "done" {
@@ -419,7 +423,7 @@ fn record_scan(eng: &mut Engine, mut candidates: Vec<Session>, now: u64, to_noti
                 model: c.model.clone(),
                 transcript: c.log.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n"),
             };
-            eng.db.insert(&h, now);
+            eng.db.insert(&h, ended);
             // first tick after launch: archive pre-existing runs silently, no notification burst
             // Closing an idle agent, or opening a new one, finishes nothing.
             if eng.bootstrapped && matches!(prev.as_str(), "working" | "waiting" | "unknown") {

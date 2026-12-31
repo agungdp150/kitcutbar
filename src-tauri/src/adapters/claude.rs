@@ -22,6 +22,8 @@ pub fn scan() -> Vec<Session> {
         None => projects
             .iter()
             .flat_map(|d| recent_files(d, "jsonl", RECENT))
+            // A subagent's log carries its parent's session id.
+            .filter(|f| !f.components().any(|c| c.as_os_str() == "subagents"))
             .filter_map(|f| parse_transcript(&f, "claude"))
             .filter(|s| now_epoch().saturating_sub(s.mtime) <= 120)
             .collect(),
@@ -221,15 +223,37 @@ fn handle_tool(
     }
 }
 
+/// What Qwen is asking, when a tool call waits for the user and not for a tool.
+fn question(name: &str, args: &Value) -> Option<String> {
+    let text = match name {
+        "ask_user_question" => {
+            let asked = args["questions"].as_array()?.iter().filter_map(|q| q["question"].as_str());
+            asked.collect::<Vec<_>>().join("\n")
+        }
+        "exit_plan_mode" => format!("Plan ready for your approval\n{}", args["plan"].as_str().unwrap_or_default()),
+        _ => return None,
+    };
+    Some(short(&text, 600))
+}
+
 /// Qwen keeps Claude's envelope but Gemini's message parts. Rewrite them as Claude blocks;
 /// a reply that calls no tool is the end of the turn.
 fn from_parts(m: &Value) -> Option<Value> {
     let parts = m.get("parts")?.as_array()?;
+    let mut ask = None;
     let blocks: Vec<Value> = parts
         .iter()
         .filter(|p| p["thought"].as_bool() != Some(true))
         .filter_map(|p| {
             if let Some(call) = p.get("functionCall") {
+                // Tools found by search are called through a wrapper.
+                let inner = &call["args"];
+                let call = if call["name"] == "tool_call" && inner["name"].is_string() {
+                    json!({ "name": inner["name"], "args": inner["arguments"] })
+                } else {
+                    call.clone()
+                };
+                ask = ask.take().or_else(|| question(call["name"].as_str()?, &call["args"]));
                 let name = match call["name"].as_str()? {
                     "edit" => "Edit",
                     "write_file" => "Write",
@@ -248,7 +272,7 @@ fn from_parts(m: &Value) -> Option<Value> {
     let calls = blocks.iter().any(|b| b["type"] == "tool_use");
     let says = blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| !t.trim().is_empty()));
     let stop = if says && !calls { "end_turn" } else { "tool_use" };
-    Some(json!({ "content": blocks, "stop_reason": stop }))
+    Some(json!({ "content": blocks, "stop_reason": stop, "ask": ask }))
 }
 
 /// Did the last turn of a session end normally? For one whose process is already gone.
@@ -276,6 +300,7 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
     let mut log: Vec<LogLine> = vec![];
     let mut session_id = String::new();
     let mut last_kind = String::from("other");
+    let mut asking = None;
 
     for line in &lines {
         let v: Value = match serde_json::from_str(line) {
@@ -288,7 +313,10 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
             let mut m = m;
             m["model"] = if v["model"].is_string() { v["model"].clone() } else { old["model"].clone() };
             let used = &v["usageMetadata"];
-            m["usage"] = json!({ "input_tokens": used["promptTokenCount"], "output_tokens": used["candidatesTokenCount"] });
+            // Like Claude's count, without what was read from the cache.
+            let fresh = used["promptTokenCount"].as_u64().unwrap_or(0)
+                .saturating_sub(used["cachedContentTokenCount"].as_u64().unwrap_or(0));
+            m["usage"] = json!({ "input_tokens": fresh, "output_tokens": used["candidatesTokenCount"] });
             v["message"] = m;
         }
         let ty = v.get("type").and_then(|t| t.as_str()).unwrap_or("");
@@ -316,7 +344,10 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
                         task = short(&text, 140);
                     }
                     last_kind = "user".into();
-                    turn_ts = ts.to_string();
+                    // A finished background task wakes the agent up, but it is still the same turn.
+                    if v["subtype"] != "notification" {
+                        turn_ts = ts.to_string();
+                    }
                 }
             }
             "assistant" => {
@@ -326,6 +357,10 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
                     }
                     let stop = m.get("stop_reason").and_then(|s| s.as_str()).unwrap_or("");
                     last_kind = if stop == "end_turn" { "assistant_end".into() } else { "assistant_tool".into() };
+                    asking = m["ask"].as_str().map(String::from);
+                    if asking.is_some() {
+                        last_kind = "assistant_ask".into();
+                    }
                     if let Some(u) = m.get("usage") {
                         tokens += u.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0)
                             + u.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -377,7 +412,15 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
     let first_e = epoch(if turn_ts.is_empty() { &first_ts } else { &turn_ts });
     let last_e = epoch(&last_ts);
     // turn finished (assistant end_turn or TUI back at input prompt) => idle
-    let status = if last_kind == "assistant_end" || last_kind == "prompt" { "idle" } else { "working" };
+    // A question with no answer after it means the agent is waiting for the user.
+    let asking = asking.filter(|_| last_kind == "assistant_ask");
+    let status = if last_kind == "assistant_end" || last_kind == "prompt" {
+        "idle"
+    } else if asking.is_some() {
+        "waiting"
+    } else {
+        "working"
+    };
     let elapsed = if status == "working" && mt > now_epoch().saturating_sub(120) {
         now_epoch().saturating_sub(first_e)
     } else {
@@ -398,6 +441,7 @@ pub fn parse_transcript(path: &Path, agent: &str) -> Option<Session> {
         elapsed,
         tokens,
         edits,
+        pending_cmd: asking,
         files: files.len() as u64,
         started: clock(&first_ts),
         log,
@@ -437,6 +481,38 @@ mod tests {
         let done = parse_transcript(&path, "qwen").unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!((done.status.as_str(), done.step.as_str()), ("idle", "Fixed."));
+    }
+
+    #[test]
+    fn qwen_questions_wrapped_tools_and_tokens() {
+        let path = std::env::temp_dir().join(format!("kcb-qwen-ask-{}.jsonl", std::process::id()));
+        let line = |ty: &str, at: u32, more: Value, parts: Value| {
+            let mut v = json!({ "type": ty, "sessionId": "q", "cwd": "/w", "timestamp": format!("2026-01-01T00:00:{at:02}Z"),
+                                "message": { "role": "x", "parts": parts } });
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v.to_string() + "\n"
+        };
+        let used = json!({ "usageMetadata": { "promptTokenCount": 1000, "cachedContentTokenCount": 900, "candidatesTokenCount": 5 } });
+        let wrapped = json!({ "functionCall": { "name": "tool_call", "args": { "name": "write_file", "arguments": { "file_path": "b.rs" } } } });
+        let mut log = line("user", 0, json!({}), json!([{ "text": "Build it" }]))
+            + &line("assistant", 10, used.clone(), json!([wrapped]))
+            + &line("tool_result", 20, json!({}), json!([{ "functionResponse": {} }]))
+            + &line("user", 30, json!({ "subtype": "notification" }), json!([{ "text": "<task-notification>done" }]))
+            + &line("assistant", 40, used, json!([{ "functionCall": { "name": "ask_user_question", "args": {
+                "questions": [{ "question": "Which one?", "options": [] }, { "question": "And when?" }] } } }]))
+            + &line("system", 41, json!({ "subtype": "ui_telemetry" }), json!([]));
+        std::fs::write(&path, &log).unwrap();
+        let s = parse_transcript(&path, "qwen").unwrap();
+        assert_eq!((s.status.as_str(), s.pending_cmd.as_deref()), ("waiting", Some("Which one?\nAnd when?")));
+        assert_eq!((s.tokens, s.files, s.elapsed), (210, 1, 41), "fresh tokens, the wrapped edit, one turn");
+        assert!(s.edits.contains_key(Path::new("/w/b.rs")));
+        log += &line("tool_result", 50, json!({}), json!([{ "functionResponse": {} }]));
+        std::fs::write(&path, &log).unwrap();
+        let s = parse_transcript(&path, "qwen").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((s.status.as_str(), s.pending_cmd), ("working", None), "answered");
+        let plan = question("exit_plan_mode", &json!({ "plan": "1. Do it" })).unwrap();
+        assert_eq!(plan, "Plan ready for your approval\n1. Do it");
     }
 
     #[test]

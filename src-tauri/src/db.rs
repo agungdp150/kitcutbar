@@ -69,7 +69,7 @@ impl Db {
     pub fn latest(&self, n: usize) -> Vec<HistoryEntry> {
         let mut stmt = match self.0.prepare(
             "SELECT id, agent, project, task, elapsed, tokens, files, status, when_, result, model, transcript
-             FROM history ORDER BY rowid DESC LIMIT ?1",
+             FROM history ORDER BY at DESC, rowid DESC LIMIT ?1",
         ) {
             Ok(s) => s,
             Err(_) => return vec![],
