@@ -94,7 +94,7 @@ APPLE_SIGNING_IDENTITY="Your Certificate Name" npx @tauri-apps/cli@2 build --bun
 
 ## Privacy and safety
 
-KitCutBar reads the session files your agents already keep on your Mac. To tell accounts apart it reads the account id, and nothing else, from Codex's login files and Claude's `.claude.json`. It has no account, no analytics and no network code of its own. Its history stays in `~/Library/Application Support/com.agungdp150.kitcutbar/`.
+KitCutBar reads the session files your agents already keep on your Mac. To tell accounts apart it reads the account id, and nothing else, from Codex's login files and Claude's `.claude.json`. It has no account, no analytics and no network code of its own. Its history stays in `~/Library/Application Support/com.agungdp150.kitcutbar/`. The History tab drops runs after a day; the Today totals are kept for 90 days.
 
 It changes another tool's settings only when you turn on one of these, and it keeps a backup next to the file:
 

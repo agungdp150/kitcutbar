@@ -419,7 +419,7 @@ fn record_scan(eng: &mut Engine, mut candidates: Vec<Session>, now: u64, to_noti
                 model: c.model.clone(),
                 transcript: c.log.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n"),
             };
-            eng.db.insert(&h);
+            eng.db.insert(&h, now);
             // first tick after launch: archive pre-existing runs silently, no notification burst
             // Closing an idle agent, or opening a new one, finishes nothing.
             if eng.bootstrapped && matches!(prev.as_str(), "working" | "waiting" | "unknown") {
@@ -466,6 +466,7 @@ fn publish(app: &AppHandle, shared: &Shared, broker: &Broker, notifier: &mut Not
     // Read the broker at commit time, even for a scan started before this request.
     let (to_notify, conflicts) = reconcile(&mut eng, scan, broker.list(), adapters::now_epoch());
     let waiting = eng.sessions.iter().filter(|s| s.status == "waiting").count();
+    eng.db.prune(adapters::now_epoch());
     let payload = StatePayload {
         inbox: eng.inbox(),
         sessions: eng.sessions.clone(),
