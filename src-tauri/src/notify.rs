@@ -11,34 +11,20 @@ use tauri::{AppHandle, Emitter};
 use unicode_width::UnicodeWidthChar;
 
 const COLLECT: Duration = Duration::from_secs(3);
+// Which buttons a notification gets. Each also has "Go to terminal".
+/// A request from a hook: Approve, Deny, Review.
 const ANSWER: &str = "answer";
+/// A hook request that can't be shown faithfully here: Deny, Review.
+const DECLINE: &str = "decline";
+/// A prompt read from a Terminal tab, answered with a keystroke: Approve, Deny, Review.
+const SCREEN: &str = "screen";
 const REVIEW: &str = "review";
 
+/// Whether the notification shows the request as it is. A banner may still cut a long
+/// one short, which is why Review stays beside Approve.
 fn fits(a: &Approval) -> bool {
-    if a.truncated || a.escaped || a.tool.chars().any(|c| hooks::hidden(c) || c.width().unwrap_or(0) == 0) {
-        return false;
-    }
-    let (mut lines, mut columns) = (1, 0);
-    for c in a.detail.chars() {
-        if c == '\n' {
-            lines += 1;
-            columns = 0;
-        } else {
-            let width = c.width().unwrap_or(0);
-            if hooks::hidden(c) || width == 0 {
-                return false;
-            }
-            if columns + width > 40 {
-                lines += 1;
-                columns = 0;
-            }
-            columns += width;
-        }
-        if lines > 2 {
-            return false;
-        }
-    }
-    true
+    let plain = |c: char| c == '\n' || !(hooks::hidden(c) || c.width().unwrap_or(0) == 0);
+    !a.truncated && !a.escaped && a.tool.chars().all(|c| c != '\n' && plain(c)) && a.detail.chars().all(plain)
 }
 
 #[derive(Default, Debug)]
@@ -51,6 +37,8 @@ struct Alert {
     project: String,
     session: Option<String>,
     request: Option<String>,
+    /// The on-screen prompt and its tab, exactly as read, for answering it later.
+    screen: Option<(String, String)>,
     category: &'static str,
     sound: bool,
 }
@@ -88,13 +76,16 @@ fn notice(s: &Session, kind: &str, sound: bool) -> Alert {
             if let Some(a) = s.approvals.last() {
                 alert.id = format!("approval:{}", a.id);
                 alert.request = Some(a.id.clone());
-                if fits(a) {
-                    alert.category = ANSWER;
-                }
+                alert.category = if fits(a) { ANSWER } else { DECLINE };
                 (format!("{name} wants to use {}", a.tool), a.detail.clone())
             } else {
+                // The session has a tab only when the whole prompt was read from it.
+                if let (Some(prompt), Some(tab)) = (&s.pending_cmd, &s.terminal) {
+                    alert.category = SCREEN;
+                    alert.screen = Some((prompt.clone(), tab.tty.clone()));
+                }
                 let prompt = s.pending_cmd.as_deref().unwrap_or("answer it in the terminal");
-                (format!("{name} needs your input"), adapters::short(prompt, 200))
+                (format!("{name} needs your input"), adapters::short(prompt, 600))
             }
         }
     };
@@ -281,6 +272,8 @@ struct Click {
     action: String,
     session: Option<String>,
     request: Option<String>,
+    prompt: Option<String>,
+    tty: Option<String>,
     category: String,
     path: String,
 }
@@ -291,6 +284,8 @@ enum Decision<'a> {
     Focus(&'a str),
     Review(&'a str, Option<&'a str>),
     Answer(&'a str, bool),
+    /// Session, approve, prompt, tty.
+    Screen(&'a str, bool, &'a str, &'a str),
 }
 
 fn route(click: &Click) -> Option<Decision<'_>> {
@@ -300,10 +295,16 @@ fn route(click: &Click) -> Option<Decision<'_>> {
     }
     match click.action.as_str() {
         "terminal" => Some(Decision::Focus(session?)),
-        "review" if click.category == REVIEW => Some(Decision::Review(session?, click.request.as_deref())),
+        "review" if [REVIEW, ANSWER, DECLINE, SCREEN].contains(&click.category.as_str()) => {
+            Some(Decision::Review(session?, click.request.as_deref()))
+        }
         "approve" | "deny" if click.category == ANSWER => {
             Some(Decision::Answer(click.request.as_deref()?, click.action == "approve"))
         }
+        "deny" if click.category == DECLINE => Some(Decision::Answer(click.request.as_deref()?, false)),
+        "approve" | "deny" if click.category == SCREEN => Some(Decision::Screen(
+            session?, click.action == "approve", click.prompt.as_deref()?, click.tty.as_deref()?,
+        )),
         _ => None,
     }
 }
@@ -405,20 +406,28 @@ impl Worker {
                 panel::show(&self.app);
                 let _ = self.app.emit("panel://review", serde_json::json!({ "session": session, "request": request }));
             }
-            Some(Decision::Answer(id, approve)) => {
-                let settings = self.shared.lock().unwrap().settings.clone();
-                if !settings.approvals || settings.paused {
-                    return;
-                }
-                if let Err(body) = self.broker.answer(id, approve) {
-                    self.send(Alert {
-                        id: format!("error:approval:{id}"), title: "Couldn't answer request".into(),
-                        body, path: click.path, session: click.session, sound: settings.sound,
-                        ..Default::default()
-                    });
-                }
-            }
+            Some(Decision::Answer(id, approve)) => self.answer(&click, id, || self.broker.answer(id, approve)),
+            // Checks that the same prompt is still in the same tab before it presses a key.
+            Some(Decision::Screen(id, approve, prompt, tty)) => self.answer(&click, id, || {
+                crate::respond_screen(&self.shared, id, approve, prompt, tty).map(drop)
+            }),
             None => {}
+        }
+    }
+}
+
+impl Worker {
+    fn answer(&self, click: &Click, id: &str, send: impl FnOnce() -> Result<(), String>) {
+        let settings = self.shared.lock().unwrap().settings.clone();
+        if !settings.approvals || settings.paused {
+            return;
+        }
+        if let Err(body) = send() {
+            self.send(Alert {
+                id: format!("error:approval:{id}"), title: "Couldn't answer request".into(),
+                body, path: click.path.clone(), session: click.session.clone(), sound: settings.sound,
+                ..Default::default()
+            });
         }
     }
 }
@@ -429,7 +438,7 @@ fn looking(s: &Session) -> bool {
 }
 
 mod mac {
-    use super::{Alert, Click, HashSet, Message, Sender, ANSWER, REVIEW};
+    use super::{Alert, Click, HashSet, Message, Sender, ANSWER, DECLINE, REVIEW, SCREEN};
     use block2::{DynBlock, RcBlock};
     use objc2::rc::Retained;
     use objc2::runtime::{Bool, ProtocolObject};
@@ -485,6 +494,8 @@ mod mac {
             action: action.to_string(),
             session: get("session"),
             request: get("request"),
+            prompt: get("prompt"),
+            tty: get("tty"),
             category: content.categoryIdentifier().to_string(),
             path: content.threadIdentifier().to_string(),
         }
@@ -525,8 +536,11 @@ mod mac {
         let approve = action("approve", "Approve", Options::AuthenticationRequired);
         let deny = action("deny", "Deny", Options::AuthenticationRequired);
         let review = action("review", "Review", Options::empty());
+        let answer = [approve, deny.clone(), review.clone(), go.clone()];
         center.setNotificationCategories(&NSSet::from_retained_slice(&[
-            category(ANSWER, &[approve, deny, go.clone()]),
+            category(ANSWER, &answer),
+            category(SCREEN, &answer),
+            category(DECLINE, &[deny, review.clone(), go.clone()]),
             category(REVIEW, &[review, go]),
         ]));
         center.removeAllDeliveredNotifications();
@@ -546,12 +560,11 @@ mod mac {
             content.setSound(Some(&UNNotificationSound::defaultSound()));
         }
         if let Some(session) = alert.session {
-            let mut keys = vec![NSString::from_str("session")];
-            let mut values = vec![NSString::from_str(&session)];
-            if let Some(id) = alert.request {
-                keys.push(NSString::from_str("request"));
-                values.push(NSString::from_str(&id));
-            }
+            let (prompt, tty) = alert.screen.unzip();
+            let info = [("session", Some(session)), ("request", alert.request), ("prompt", prompt), ("tty", tty)];
+            let (keys, values): (Vec<_>, Vec<_>) = info.into_iter()
+                .filter_map(|(k, v)| Some((NSString::from_str(k), NSString::from_str(&v?))))
+                .unzip();
             let keys: Vec<_> = keys.iter().map(|k| &**k).collect();
             let info = NSDictionary::from_retained_objects(&keys, &values);
             // Both keys and values are immutable property-list strings.
@@ -592,14 +605,9 @@ mod tests {
     }
 
     #[test]
-    fn two_display_lines_at_most() {
-        for text in ["x".repeat(80), "界".repeat(40), "a\nb".into(), format!("{}\n{}", "x".repeat(40), "y".repeat(40))] {
+    fn any_length_can_be_answered() {
+        for text in ["ls".into(), "x".repeat(4000), "界".repeat(400), "a\nb\n\nc\n".into()] {
             assert!(fits(&approval(&text)));
-        }
-        for text in ["x".repeat(81), "界".repeat(41), "a\nb\n".into(), "\n\n".into(),
-            format!("{}\n", "x".repeat(41)), format!("{}界{}", "x".repeat(39), "y".repeat(39))]
-        {
-            assert!(!fits(&approval(&text)));
         }
     }
 
@@ -621,7 +629,13 @@ mod tests {
         assert_eq!(prompt.category, REVIEW);
         assert!(prompt.request.is_none());
         s.pending_cmd = Some("Allow?".into());
-        assert_eq!(notice(&s, "waiting", false).category, REVIEW);
+        assert_eq!(notice(&s, "waiting", false).category, REVIEW, "a prompt cut off on screen, or no certain tab");
+        s.terminal = Some(crate::model::TerminalRef {
+            app: "Terminal".into(), window_id: "1".into(), tab_index: 1, tty: "/dev/ttys001".into(),
+        });
+        let screen = notice(&s, "waiting", false);
+        assert_eq!((screen.category, screen.id.as_str()), (SCREEN, "waiting:claude:one"));
+        assert_eq!(screen.screen, Some(("Allow?".into(), "/dev/ttys001".into())));
         s.approvals.push(approval("echo   hi\n  # details"));
         let alert = notice(&s, "waiting", true);
         assert_eq!(alert.id, "approval:first");
@@ -629,8 +643,9 @@ mod tests {
         assert_eq!(alert.title, "Claude Code wants to use Bash");
         assert_eq!(alert.subtitle, "work");
         assert_eq!(alert.body, "echo   hi\n  # details");
+        assert!(alert.screen.is_none(), "a hook request is answered through the hook");
         s.approvals[0].truncated = true;
-        assert_eq!(notice(&s, "waiting", false).category, REVIEW);
+        assert_eq!(notice(&s, "waiting", false).category, DECLINE);
         for kind in ["waiting", "error", "ended", "stuck"] {
             assert!(notice(&s, kind, true).sound);
             assert!(!notice(&s, kind, false).sound);
@@ -650,6 +665,21 @@ mod tests {
         assert!(!pending.contains(&id));
         click.action = "deny".into();
         assert_eq!(route(&click), Some(Decision::Answer("first", false)));
+        click.action = "review".into();
+        assert_eq!(route(&click), Some(Decision::Review("claude:a", Some("first"))));
+        // What can't be shown in full can be denied, never approved.
+        click.category = DECLINE.into();
+        click.action = "approve".into();
+        assert_eq!(route(&click), None);
+        click.action = "deny".into();
+        assert_eq!(route(&click), Some(Decision::Answer("first", false)));
+        // A screen prompt carries the text and tab it was read from.
+        click.category = SCREEN.into();
+        assert_eq!(route(&click), None, "nothing to compare the screen with");
+        (click.prompt, click.tty) = (Some("Allow?".into()), Some("/dev/ttys001".into()));
+        assert_eq!(route(&click), Some(Decision::Screen("claude:a", false, "Allow?", "/dev/ttys001")));
+        click.action = "approve".into();
+        assert_eq!(route(&click), Some(Decision::Screen("claude:a", true, "Allow?", "/dev/ttys001")));
         click.category = REVIEW.into();
         assert_eq!(route(&click), None);
         click.action = "review".into();

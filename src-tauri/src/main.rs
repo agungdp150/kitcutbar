@@ -299,6 +299,11 @@ fn respond_approval(
     prompt: String,
     tty: String,
 ) -> Result<String, String> {
+    respond_screen(&state, &id, approve, &prompt, &tty)
+}
+
+/// The same, for the panel and for a notification's buttons.
+fn respond_screen(state: &Shared, id: &str, approve: bool, prompt: &str, tty: &str) -> Result<String, String> {
     let (agent, path) = {
         let eng = state.lock().unwrap();
         if !eng.settings.approvals {
@@ -316,7 +321,7 @@ fn respond_approval(
     if tab.tty != tty {
         return Err("This agent moved to another tab — answer it there.".into());
     }
-    terminal::send_response(tab, &agent, approve, &prompt)?;
+    terminal::send_response(tab, &agent, approve, prompt)?;
     Ok(sent(approve))
 }
 

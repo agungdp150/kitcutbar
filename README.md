@@ -29,7 +29,7 @@ It also:
 - **warns about shared files:** you hear about it when two agents edit the same file within 30 minutes
 - **shows status on the cat:** orange with a number when agents are waiting, blue when there is something to review, green while they work
 - **jumps to an agent's terminal tab** with one click
-- **notifies you** when an agent finishes, fails, needs input or looks stuck. Click to go to its terminal, or answer short requests right there
+- **notifies you** when an agent finishes, fails, needs input or looks stuck. Click to go to its terminal, or approve and deny requests right there
 - **stays quiet** when you're already looking at that agent's Terminal tab
 - **shows usage limits and reset times** where the agent records them, one set per account if you use several
 - **opens over fullscreen apps** and on every Space, in light or dark
@@ -79,11 +79,13 @@ APPLE_SIGNING_IDENTITY="Your Certificate Name" npx @tauri-apps/cli@2 build --bun
 |---|:-:|:-:|:-:|:-:|
 | Live status and history | ✅ | ✅ | ✅ | ✅ |
 | Approve from the panel | ✅ any terminal | Terminal.app | Terminal.app | ✅ any terminal |
+| Approve from the notification | ✅ any terminal | Terminal.app | Terminal.app | ✅ any terminal |
 | Usage limits | ✅ opt-in | ✅ | – | tokens only |
 | Stuck alert | ✅ | ✅ | – | – |
 
 **Known limits**
 
+- A notification's buttons appear when you hover it and click *Options*. macOS can cut a long command short there, so *Review* opens it in full. A request with hidden characters, or one too long to show, can be denied from the notification but not approved.
 - For agents inside an IDE, KitCutBar brings the IDE forward but can't choose the window.
 - Qwen waits for KitCutBar before showing its own prompt. It appears when you open that terminal, or after 100 seconds.
 - macOS has no API for moving menu bar icons, so KitCutBar drags them for you and the pointer moves for about a second. Quitting brings every icon back.
