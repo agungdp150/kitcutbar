@@ -89,7 +89,7 @@ APPLE_SIGNING_IDENTITY="Your Certificate Name" npx @tauri-apps/cli@2 build --bun
 - For agents inside an IDE, KitCutBar brings the IDE forward but can't choose the window.
 - Qwen waits for KitCutBar before showing its own prompt. It appears when you open that terminal, or after 100 seconds.
 - macOS has no API for moving menu bar icons, so KitCutBar drags them for you and the pointer moves for about a second. Quitting brings every icon back.
-- Accounts are found in `~/.claude-<name>` and `~/.codex-<name>` folders, and in `auth-<name>.json` files kept beside Codex's `auth.json`. A config folder somewhere else isn't found.
+- Claude accounts are found in `~/.claude-<name>` folders. If you use a Codex account switcher, Usage shows only accounts saved in `~/.codex/auth-<name>.json`. Without saved profiles, Usage finds Codex accounts in `~/.codex-<name>` folders and recent sessions.
 - The shared-file warning sees edits made with an agent's own edit tools, not files changed by shell commands. Gemini isn't covered.
 - An agent that goes quiet without recording a result is shown as *Not sure*, never as finished.
 - Clock and Control Center can't be hidden.

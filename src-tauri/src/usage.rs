@@ -244,28 +244,28 @@ fn login(path: &Path) -> Option<String> {
     Some(auth.tokens.account_id)
 }
 
-// Account id -> the name its owner gave it: the `<name>` of a `~/.codex-<name>`
-// folder, or of an `auth-<name>.json` that an account switcher keeps beside auth.json.
-// Also whether there is such a switcher, so that one login at a time is in use.
-fn codex_names(dirs: &[PathBuf]) -> (BTreeMap<String, String>, bool) {
+// The switcher's saved profiles define the roster, even if old profile
+// directories and sessions from other accounts are still on disk.
+fn codex_names(home: &Path) -> (BTreeMap<String, String>, bool) {
     let mut names = BTreeMap::new();
-    let mut switched = false;
-    for dir in dirs {
+    for e in fs::read_dir(home.join(".codex")).into_iter().flatten().flatten() {
+        let file = e.file_name();
+        let file = file.to_string_lossy();
+        let Some(name) = file.strip_prefix("auth-").and_then(|s| s.strip_suffix(".json")) else { continue };
+        if let Some(id) = login(&e.path()).filter(|id| !id.is_empty() && !name.is_empty()) {
+            names.insert(id, name.to_string());
+        }
+    }
+    if !names.is_empty() {
+        return (names, true);
+    }
+    for dir in profile_dirs(home, ".codex") {
         let folder = dir.file_name().unwrap_or_default().to_string_lossy();
         if let (Some(name), Some(id)) = (folder.strip_prefix(".codex-"), login(&dir.join("auth.json"))) {
             names.insert(id, name.to_string());
         }
     }
-    for e in dirs.iter().flat_map(|d| fs::read_dir(d).into_iter().flatten().flatten()) {
-        let file = e.file_name();
-        let file = file.to_string_lossy();
-        let name = file.strip_prefix("auth-").and_then(|s| s.strip_suffix(".json"));
-        if let (Some(name), Some(id)) = (name, login(&e.path())) {
-            names.insert(id, name.to_string());
-            switched = true;
-        }
-    }
-    (names, switched)
+    (names, false)
 }
 
 fn codex_windows(limits: &Value, now: u64) -> Vec<Window> {
@@ -287,7 +287,7 @@ fn codex_windows(limits: &Value, now: u64) -> Vec<Window> {
 }
 
 fn codex(home: &Path, now: u64) -> Usage {
-    let dirs = profile_dirs(home, ".codex");
+    let (mut names, switched) = codex_names(home);
     let mut files = vec![];
     for dir in profile_subdirs(home, ".codex", "sessions") {
         sessions(&dir, &mut files);
@@ -297,7 +297,11 @@ fn codex(home: &Path, now: u64) -> Usage {
     // last write is not its last limits event, so a few are compared.
     let mut found: BTreeMap<String, (u8, Latest)> = BTreeMap::new();
     for (_, path) in files.iter().take(200) {
-        let (tried, last) = found.entry(owner(path)).or_default();
+        let id = owner(path);
+        if switched && !names.contains_key(&id) {
+            continue;
+        }
+        let (tried, last) = found.entry(id).or_default();
         if *tried == 8 {
             continue;
         }
@@ -310,7 +314,6 @@ fn codex(home: &Path, now: u64) -> Usage {
             last.out = next.out
         }
     }
-    let (mut names, switched) = codex_names(&dirs);
     let active = switched.then(|| login(&home.join(".codex/auth.json"))).flatten();
     let mut accounts = vec![];
     for (id, (_, last)) in found {
@@ -905,10 +908,14 @@ bad
         fs::write(home.join(".codex/sessions/old.jsonl"), format!("{{}}\n{old}\n")).unwrap();
         assert_eq!(codex_windows(&serde_json::from_str::<Value>(old).unwrap()["payload"]["rate_limits"], 1)[0].label, "Month");
         auth(".codex/auth.json", "A");
+        auth(".codex-side/auth.json", "D");
+        let fallback = codex(home, now);
+        assert!(fallback.accounts.iter().any(|a| a.name == "side" && a.plan == "pro"));
+        assert!(fallback.accounts.iter().any(|a| a.name.is_empty() && a.plan == "free"));
+
         auth(".codex/auth-work.json", "A");
         auth(".codex/auth-home.json", "B");
         auth(".codex/auth-spare.json", "C");
-        auth(".codex-side/auth.json", "D");
         let u = codex(home, now);
         let seen: Vec<_> = u
             .accounts
@@ -918,14 +925,12 @@ bad
         assert_eq!(
             seen,
             [
-                ("", "free", false, Some(30.)),
                 ("home", "plus", false, Some(20.)),
-                ("side", "pro", false, Some(40.)),
                 ("spare", "", false, None),
                 ("work", "team", true, Some(10.)),
             ]
         );
-        assert_eq!(u.windows, u.accounts[4].windows, "the account in use leads");
+        assert_eq!(u.windows, u.accounts[2].windows, "the account in use leads");
         assert!(u.connected && u.note.is_empty());
 
         // B runs out: Codex records an error and a time, no percentages.
@@ -937,7 +942,7 @@ bad
                 "error":{"message":message,"codex_error_info":"usage_limit_exceeded"}}});
             let meta = json!({"payload":{"creator_account_id":"B"}});
             fs::write(home.join(".codex/sessions/out.jsonl"), format!("{meta}\n{premium}\n{end}\n")).unwrap();
-            codex(home, now).accounts[1].clone()
+            codex(home, now).accounts[0].clone()
         };
         let long = out(format!("You\u{2019}ve hit your usage limit. Upgrade or try again at {}.", until.format("%b %-dth, %Y %-I:%M %p")));
         let reached = |at| vec![Window { label: "Limit reached".into(), used_percent: 100., resets_at: at }];
@@ -952,7 +957,7 @@ bad
             "limit_id":"codex","plan_type":"plus","primary":{"used_percent":3,"window_minutes":300,"resets_at":now+60}}}});
         let mut file = OpenOptions::new().append(true).open(home.join(".codex/sessions/out.jsonl")).unwrap();
         writeln!(file, "{later}").unwrap();
-        assert_eq!(codex(home, now).accounts[1].windows[0].used_percent, 3.);
+        assert_eq!(codex(home, now).accounts[0].windows[0].used_percent, 3.);
 
         // Folders only, one of them a link: nothing is "in use", and an old reading is kept when it is all there is.
         let tmp = Home::new();
